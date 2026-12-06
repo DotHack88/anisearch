@@ -129,6 +129,13 @@ class PasswordReset(SQLModel, table=True):
     expires_at: str
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
+class DiscordLink(SQLModel, table=True):
+    token: str = Field(primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    email: str = Field(index=True)
+    expires_at: str
+    created_at: str = Field(default_factory=lambda: dt.datetime.now(timezone.utc).isoformat())
+
 # ---------- Manga Models ----------
 class Manga(SQLModel, table=True):
     id: Optional[str] = Field(default=None, primary_key=True)
