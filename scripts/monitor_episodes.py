@@ -159,10 +159,12 @@ class EpisodeMonitor:
                 print(f"  Progress: {i+1}/{len(animes)}, Missing: {len(missing)}")
             time.sleep(0.05)  # Rate limiting
 
-        self._save_state(
-            {r["id"]: {"count": r.get("episode_count", 0), "ep_ids": r.get("ep_ids", [])}
-             for r in results if "episode_count" in r}
-        )
+        cur_state = {
+            r["id"]: {"count": r.get("episode_count", 0), "ep_ids": r.get("ep_ids", [])}
+            for r in results if "episode_count" in r
+        }
+        titles = {r["id"]: r.get("title", r["id"]) for r in results}
+        self._save_state(self.previous_counts, cur_state, titles)
 
         print(f"\nResults: {len(results)} checked, {len(missing)} with missing episodes")
         return results
