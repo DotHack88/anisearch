@@ -11,6 +11,7 @@ Per partire serve:
 """
 import asyncio
 import json
+import sys
 from pathlib import Path
 
 # Il bot è a parte ma riutilizza il backend: il repo root va sul path.
@@ -173,6 +174,96 @@ async def nuovo(interaction: app_commands.Interaction):
     new_eps = diff_new_episodes(prev, cur)
     embed = logic.new_episodes_embed(new_eps, titles)
     await interaction.response.send_message(embed=discord.Embed.from_dict({k: v for k, v in embed.items() if v is not None}))
+
+
+# ---- Watchlist (account-based, opt-in via /collega) ----
+_UNLINKED = "❌ Prima collega Discord: esegui /collega, poi /collega-verifica."
+
+
+async def _require_user(interaction):
+    """L'utente AniSearch collegato a questo Discord (o None se non collegato)."""
+    discord_id = logic.resolve_user_id(interaction.user)
+    return await discord_link.resolve_user_by_discord(discord_id)
+
+
+_watchlist = app_commands.Group(name="watchlist", description="La tua watchlist AniSearch (per account)")
+
+
+@_watchlist.command(name="add", description="Aggiungi un anime alla tua watchlist")
+@app_commands.describe(anime="Titolo dell'anime da aggiungere")
+@app_commands.guild_only()
+async def watchlist_add(interaction: app_commands.Interaction, anime: str):
+    user = await _require_user(interaction)
+    if not user:
+        await interaction.response.send_message(_UNLINKED, ephemeral=True)
+        return
+    await interaction.response.defer()
+    results = await asyncio.to_thread(_SCRAPER.search, anime, 5)
+    if not results:
+        await interaction.followup.send(f"❌ Nessun anime trovato per «{anime}».", ephemeral=True)
+        return
+    first = results[0]
+    await _DB.save_watchlist(user["id"], first["id"])
+    await interaction.followup.send(f"✅ Aggiunto **{first.get('title') or first['id']}** alla tua watchlist.")
+
+
+@_watchlist.command(name="remove", description="Rimuovi un anime dalla tua watchlist")
+@app_commands.describe(anime="Titolo dell'anime da rimuovere")
+@app_commands.guild_only()
+async def watchlist_remove(interaction: app_commands.Interaction, anime: str):
+    user = await _require_user(interaction)
+    if not user:
+        await interaction.response.send_message(_UNLINKED, ephemeral=True)
+        return
+    await interaction.response.defer()
+    results = await asyncio.to_thread(_SCRAPER.search, anime, 5)
+    if not results:
+        await interaction.followup.send(f"❌ Nessun anime trovato per «{anime}».", ephemeral=True)
+        return
+    first = results[0]
+    await _DB.remove_watchlist(user["id"], first["id"])
+    await interaction.followup.send(f"✅ Rimosso **{first.get('title') or first['id']}** dalla tua watchlist.")
+
+
+@_watchlist.command(name="list", description="La tua watchlist AniSearch")
+@app_commands.guild_only()
+async def watchlist_list(interaction: app_commands.Interaction):
+    user = await _require_user(interaction)
+    if not user:
+        await interaction.response.send_message(_UNLINKED, ephemeral=True)
+        return
+    await interaction.response.defer()
+    items = await _DB.get_watchlist(user["id"])
+    embed = logic.build_watchlist_embed(items)
+    await interaction.followup.send(embed=discord.Embed.from_dict({k: v for k, v in embed.items() if v is not None}))
+
+
+bot.tree.add_command(_watchlist)
+
+
+@bot.tree.command(name="condividi", description="Pubblica la tua watchlist in un canale")
+@app_commands.describe(canale="Nome del canale di destinazione (default: #watchlist)")
+@app_commands.guild_only()
+async def condividi(interaction: app_commands.Interaction, canale: str = "watchlist"):
+    user = await _require_user(interaction)
+    if not user:
+        await interaction.response.send_message(_UNLINKED, ephemeral=True)
+        return
+    items = await _DB.get_watchlist(user["id"])
+    embed = logic.build_share_embed(items, user["username"])
+    payload = discord.Embed.from_dict({k: v for k, v in embed.items() if v is not None})
+
+    target = None
+    for c in interaction.guild.text_channels:
+        if c.name in (canale, f"#{canale}"):
+            target = c
+            break
+    if target:
+        await target.send(embed=payload)
+        await interaction.response.send_message(f"✅ Watchlist pubblicata su **#{target.name}**.", ephemeral=True)
+    else:
+        await interaction.response.send_message(f"⚠️ Canale «{canale}» non trovato, la pubblico qui.", ephemeral=True)
+        await interaction.followup.send(embed=payload)
 
 
 if __name__ == "__main__":

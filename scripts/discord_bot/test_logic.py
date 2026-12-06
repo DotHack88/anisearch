@@ -6,11 +6,18 @@ from types import SimpleNamespace
 # scripts/discord_bot non è un package: aggiungo la dir al path per `import logic`.
 sys.path.insert(0, str(Path(__file__).parent))
 
+import pytest
+from sqlmodel import SQLModel
+from sqlalchemy.ext.asyncio import create_async_engine
+
+import logic
 from logic import (
     resolve_user_id,
     build_search_embed,
     new_episodes_embed,
     resolve_video_url,
+    build_watchlist_embed,
+    build_share_embed,
 )
 
 
@@ -85,3 +92,67 @@ async def test_guarda_uses_cached_video_url():
     scraper = SimpleNamespace()
     out = await resolve_video_url(db, scraper, ep)
     assert out == "http://cached"
+
+
+# ---- build_watchlist_embed / build_share_embed ----
+def test_watchlist_embed_basic():
+    items = [{"title": "Naruto", "watchlist_status": "in_visione", "progress": 50}]
+    e = build_watchlist_embed(items)
+    desc = e.get("description", "")
+    assert "Naruto" in desc
+    assert "in_visione" in desc
+
+
+def test_watchlist_embed_empty():
+    e = build_watchlist_embed([])
+    assert "watchlist vuota" in e.get("description", "").lower()
+
+
+def test_share_embed():
+    items = [{"title": "Naruto", "watchlist_status": "in_visione"}]
+    e = build_share_embed(items, "ema")
+    desc = e.get("description", "")
+    assert "ema" in desc
+
+
+# ---- idempotenza watchlist su DB in-memory (Review Focus #3) ----
+@pytest.fixture
+async def db():
+    from backend import database
+    from backend.database import Anime
+
+    engine = create_async_engine(
+        "sqlite+aiosqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+    )
+    real = database.engine
+    database.engine = engine
+    async with engine.begin() as conn:
+        await conn.run_sync(SQLModel.metadata.create_all)
+
+    # Un anime di riferimento (FK di Watchlist.anime_id)
+    from sqlmodel.ext.asyncio.session import AsyncSession
+    async with AsyncSession(engine) as s:
+        from sqlmodel import select
+        # se manca, crea un anime minimale
+        anime = Anime(id="anime-1", title="Naruto", url="http://x/watch/naruto")
+        s.add(anime)
+        await s.commit()
+
+    yield
+
+    database.engine = real
+    await engine.dispose()
+
+
+async def test_watchlist_upsert_idempotent(db):
+    from backend.database import AnimeDatabase
+
+    db_obj = AnimeDatabase()
+    user_id = "user-1"
+    await db_obj.save_watchlist(user_id, "anime-1")
+    await db_obj.save_watchlist(user_id, "anime-1")
+
+    items = await db_obj.get_watchlist(user_id)
+    assert len(items) == 1
+    assert items[0]["id"] == "anime-1"

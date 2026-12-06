@@ -90,3 +90,52 @@ async def resolve_video_url(db, scraper, ep: dict) -> str:
     if url:
         await db.update_episode_video_url(ep.get("id"), url)
     return url
+
+
+def build_watchlist_embed(items: list, limit: int = 20) -> dict:
+    """Embed per `/watchlist list`: titoli + stato + progresso.
+
+    `items` è la forma di `db.get_watchlist` ({title, watchlist_status, progress, ...}).
+    Lista vuota -> embed "watchlist vuota".
+    """
+    if not items:
+        return {
+            "title": "Watchlist",
+            "description": "Watchlist vuota. Aggiungi qualcosa con /watchlist add.",
+            "color": 0x2F3136,
+        }
+
+    lines = []
+    for it in items[:limit]:
+        title = it.get("title") or it.get("id") or "s/t"
+        status = it.get("watchlist_status") or "da_guardare"
+        progress = it.get("progress")
+        prog = f" ({progress}%)" if isinstance(progress, (int, float)) and progress else ""
+        lines.append(f"• **{title}** — {status}{prog}")
+    if len(items) > limit:
+        lines.append(f"*...e altri {len(items)-limit}*")
+
+    return {
+        "title": f"Watchlist ({len(items)})",
+        "description": "\n".join(lines),
+        "color": 0x5865F2,
+    }
+
+
+def build_share_embed(items: list, username: str) -> dict:
+    """Embed per `/condividi`: "Watchlist di <username>" + elenco.
+
+    Lista vuota -> embed "watchlist vuota" (niente da condividere).
+    """
+    base = build_watchlist_embed(items)
+    if not items:
+        base["title"] = f"Watchlist di {username}"
+        return base
+
+    lines = [f"Watchlist di **{username}**:\n"]
+    lines += base.get("description", "").split("\n")
+    return {
+        "title": f"Watchlist di {username}",
+        "description": "\n".join(lines),
+        "color": 0x57F287,
+    }
