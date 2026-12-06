@@ -115,9 +115,9 @@ async def cerca(interaction: app_commands.Interaction, titolo: str):
     await interaction.response.defer()
     results = await asyncio.to_thread(_SCRAPER.search, titolo, 5)
     embed_dict = logic.build_search_embed(results)
-    if results and results[0].get("image"):
-        embed_dict["image_url"] = results[0]["image"]
     embed = discord.Embed.from_dict({k: v for k, v in embed_dict.items() if v is not None})
+    if results and results[0].get("image"):
+        embed.set_thumbnail(url=results[0]["image"])
     await interaction.followup.send(embed=embed)
 
 
@@ -186,6 +186,17 @@ async def _require_user(interaction):
     return await discord_link.resolve_user_by_discord(discord_id)
 
 
+async def _ensure_anime(result: dict) -> None:
+    """Upsert una riga Anime minima (id/title/url/image) per il risultato.
+
+    La tabella Watchlist ha FK su Anime.id: su un DB fresco (o se lo scraper
+    restituisce uno slug non ancora indicizzato) l'inserimento di una
+    watchlist fallirebbe per FK (Postgres) o resterebbe invisibile (SQLite,
+    join interno). `add_batch(mode='ignore')` crea la riga se manca.
+    """
+    await _DB.add_batch([result], mode="ignore")
+
+
 _watchlist = app_commands.Group(name="watchlist", description="La tua watchlist AniSearch (per account)")
 
 
@@ -203,6 +214,7 @@ async def watchlist_add(interaction: app_commands.Interaction, anime: str):
         await interaction.followup.send(f"❌ Nessun anime trovato per «{anime}».", ephemeral=True)
         return
     first = results[0]
+    await _ensure_anime(first)
     await _DB.save_watchlist(user["id"], first["id"])
     await interaction.followup.send(f"✅ Aggiunto **{first.get('title') or first['id']}** alla tua watchlist.")
 

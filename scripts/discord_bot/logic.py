@@ -40,7 +40,6 @@ def build_search_embed(results: list, limit: int = 5) -> dict:
         "title": first.get("title") or "Risultati",
         "description": "\n".join(lines),
         "url": first.get("url") or "",
-        "image_url": first.get("image") or "",
         "color": 0x5865F2,
     }
 

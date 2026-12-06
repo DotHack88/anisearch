@@ -3,3 +3,4 @@ requests
 sqlmodel
 aiosqlite
 asyncpg
+beautifulsoup4

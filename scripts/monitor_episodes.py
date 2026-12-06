@@ -92,15 +92,32 @@ class EpisodeMonitor:
         self.previous_counts = self._load_state()
     
     def _load_state(self):
+        """Read the previous run's state.
+
+        Returns the flat {anime_id: {count, ep_ids}} "previous" dict.
+        Accepts both the new wrapper format {"prev","cur","titles"} (written by
+        ``_save_state`` below) and the legacy flat {id: int} / {id: {...}} form.
+        """
         if self.state_file.exists():
             try:
-                return json.loads(self.state_file.read_text())
-            except:
+                data = json.loads(self.state_file.read_text(encoding="utf-8"))
+            except Exception:
                 return {}
+            if isinstance(data, dict) and "cur" in data:
+                return data.get("cur") or {}
+            return data if isinstance(data, dict) else {}
         return {}
-    
-    def _save_state(self, counts):
-        self.state_file.write_text(json.dumps(counts, indent=2))
+
+    def _save_state(self, prev: dict, cur: dict, titles: dict) -> None:
+        """Persist the state as a wrapper the bot (/nuovo) can diff against.
+
+        - ``prev``: the state read before this check (for next run's "was that new?")
+        - ``cur``: the state produced by this check
+        - ``titles``: {anime_id: title} for the new-episode message
+        """
+        self.state_file.write_text(
+            json.dumps({"prev": prev, "cur": cur, "titles": titles}, indent=2, ensure_ascii=False)
+        )
     
     async def check_anime(self, anime_id, anime_title):
         """Check episodes for one anime."""

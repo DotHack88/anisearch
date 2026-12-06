@@ -9,7 +9,15 @@ from scripts.monitor_episodes import (
     diff_new_episodes,
     build_check_summary,
     build_new_episodes_message,
+    EpisodeMonitor,
 )
+
+
+def _make_monitor(tmp_path):
+    """EpisodeMonitor puntato su uno state file in tmp (niente file reale)."""
+    mon = EpisodeMonitor.__new__(EpisodeMonitor)  # niente __init__ (niente scraper)
+    mon.state_file = tmp_path / "state.json"
+    return mon
 
 
 def test_diff_new_episodes():
@@ -50,3 +58,22 @@ def test_build_new_episodes_message():
     titles = {"a1": "Naruto"}
     msg = build_new_episodes_message(new_eps, titles)
     assert "Naruto" in msg
+
+
+def test_two_consecutive_runs_only_genuinely_new(tmp_path):
+    """Regressione C1/I1: il reader deve saggiare il wrapper, così il secondo
+    check diffa solo l'effettivo nuovo, non tutto di nuovo."""
+    mon1 = _make_monitor(tmp_path)
+    mon1.previous_counts = {}  # primo check: niente "precedente"
+    cur1 = {"a1": {"count": 3, "ep_ids": ["e1", "e2", "e3"]}}
+    # primo check: tutto "nuovo"
+    assert diff_new_episodes(mon1.previous_counts, cur1) == {"a1": ["e1", "e2", "e3"]}
+    mon1._save_state(mon1.previous_counts, cur1, {"a1": "Naruto"})
+
+    # secondo check: il monitor rilegge lo stato (ora in formato wrapper)
+    mon2 = _make_monitor(tmp_path)
+    mon2.previous_counts = mon2._load_state()
+    assert mon2.previous_counts == cur1  # il reader ha saggiato il wrapper
+    cur2 = {"a1": {"count": 4, "ep_ids": ["e1", "e2", "e3", "e4"]}}
+    assert diff_new_episodes(mon2.previous_counts, cur2) == {"a1": ["e4"]}
+
