@@ -14,6 +14,11 @@ import json
 import sys
 from pathlib import Path
 
+# I log usano emoji: se stdout è redirect (service, log file) la console
+# Windows usa cp1252 e crasha. Forza UTF-8 con fallback.
+sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+
 # Il bot è a parte ma riutilizza il backend: il repo root va sul path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).parent))  # config, logic
@@ -38,8 +43,9 @@ class AniSearchBot(discord.Client):
     def __init__(self):
         intents = discord.Intents.default()
         intents.message_content = True
-        self.tree = app_commands.CommandTree(client=self)
+        # Prima super(): il CommandTree serve client.http (setup in Client.__init__)
         super().__init__(intents=intents, command_prefix="!")
+        self.tree = app_commands.CommandTree(client=self)
 
     async def setup_hook(self):
         # Trasforma i comandi del tree in guild commands e li sincronizza.
@@ -55,7 +61,7 @@ bot = AniSearchBot()
 @bot.tree.command(name="collega", description="Richiedi il codice per collegare Discord al tuo account AniSearch")
 @app_commands.describe(email="La tua email AniSearch")
 @app_commands.guild_only()
-async def collega(interaction: app_commands.Interaction, email: str):
+async def collega(interaction: discord.Interaction, email: str):
     token, message = await discord_link.request_discord_code(email)
     # In dev (SMTP non configurato) `message` contiene il codice; lo mostro
     # in modo effimero così lo leggo. In produzione arriva per email.
@@ -68,7 +74,7 @@ async def collega(interaction: app_commands.Interaction, email: str):
 @bot.tree.command(name="collega-verifica", description="Completa il collegamento con il codice ricevuto per email")
 @app_commands.describe(email="La tua email AniSearch", codice="Il codice di collegamento (6-8 char)")
 @app_commands.guild_only()
-async def collega_verifica(interaction: app_commands.Interaction, email: str, codice: str):
+async def collega_verifica(interaction: discord.Interaction, email: str, codice: str):
     discord_id = logic.resolve_user_id(interaction.user)
     user_id = await discord_link.complete_discord_link(discord_id, email, codice)
     if user_id:
@@ -85,7 +91,7 @@ async def collega_verifica(interaction: app_commands.Interaction, email: str, co
 
 @bot.tree.command(name="stacca", description="Togli il collegamento Discord dal tuo account AniSearch")
 @app_commands.guild_only()
-async def stacca(interaction: app_commands.Interaction):
+async def stacca(interaction: discord.Interaction):
     discord_id = logic.resolve_user_id(interaction.user)
     ok = await discord_link.unlink_discord(discord_id)
     if ok:
@@ -111,7 +117,7 @@ def _state():
 @bot.tree.command(name="cerca", description="Cerca un anime sul catalogo")
 @app_commands.describe(titolo="Il titolo da cercare")
 @app_commands.guild_only()
-async def cerca(interaction: app_commands.Interaction, titolo: str):
+async def cerca(interaction: discord.Interaction, titolo: str):
     await interaction.response.defer()
     results = await asyncio.to_thread(_SCRAPER.search, titolo, 5)
     embed_dict = logic.build_search_embed(results)
@@ -124,7 +130,7 @@ async def cerca(interaction: app_commands.Interaction, titolo: str):
 @bot.tree.command(name="guarda", description="Link diretto al video di un episodio")
 @app_commands.describe(anime="Titolo dell'anime", episodio="Numero di episodio (default 1)")
 @app_commands.guild_only()
-async def guarda(interaction: app_commands.Interaction, anime: str, episodio: int = 1):
+async def guarda(interaction: discord.Interaction, anime: str, episodio: int = 1):
     await interaction.response.defer()
     try:
         results = await asyncio.to_thread(_SCRAPER.search, anime, 5)
@@ -169,7 +175,7 @@ async def guarda(interaction: app_commands.Interaction, anime: str, episodio: in
 
 @bot.tree.command(name="nuovo", description="Anime con nuovi episodi (da ultimo check del monitor)")
 @app_commands.guild_only()
-async def nuovo(interaction: app_commands.Interaction):
+async def nuovo(interaction: discord.Interaction):
     prev, cur, titles = _state()
     new_eps = diff_new_episodes(prev, cur)
     embed = logic.new_episodes_embed(new_eps, titles)
@@ -203,7 +209,7 @@ _watchlist = app_commands.Group(name="watchlist", description="La tua watchlist 
 @_watchlist.command(name="add", description="Aggiungi un anime alla tua watchlist")
 @app_commands.describe(anime="Titolo dell'anime da aggiungere")
 @app_commands.guild_only()
-async def watchlist_add(interaction: app_commands.Interaction, anime: str):
+async def watchlist_add(interaction: discord.Interaction, anime: str):
     user = await _require_user(interaction)
     if not user:
         await interaction.response.send_message(_UNLINKED, ephemeral=True)
@@ -222,7 +228,7 @@ async def watchlist_add(interaction: app_commands.Interaction, anime: str):
 @_watchlist.command(name="remove", description="Rimuovi un anime dalla tua watchlist")
 @app_commands.describe(anime="Titolo dell'anime da rimuovere")
 @app_commands.guild_only()
-async def watchlist_remove(interaction: app_commands.Interaction, anime: str):
+async def watchlist_remove(interaction: discord.Interaction, anime: str):
     user = await _require_user(interaction)
     if not user:
         await interaction.response.send_message(_UNLINKED, ephemeral=True)
@@ -239,7 +245,7 @@ async def watchlist_remove(interaction: app_commands.Interaction, anime: str):
 
 @_watchlist.command(name="list", description="La tua watchlist AniSearch")
 @app_commands.guild_only()
-async def watchlist_list(interaction: app_commands.Interaction):
+async def watchlist_list(interaction: discord.Interaction):
     user = await _require_user(interaction)
     if not user:
         await interaction.response.send_message(_UNLINKED, ephemeral=True)
@@ -256,7 +262,7 @@ bot.tree.add_command(_watchlist)
 @bot.tree.command(name="condividi", description="Pubblica la tua watchlist in un canale")
 @app_commands.describe(canale="Nome del canale di destinazione (default: #watchlist)")
 @app_commands.guild_only()
-async def condividi(interaction: app_commands.Interaction, canale: str = "watchlist"):
+async def condividi(interaction: discord.Interaction, canale: str = "watchlist"):
     user = await _require_user(interaction)
     if not user:
         await interaction.response.send_message(_UNLINKED, ephemeral=True)
