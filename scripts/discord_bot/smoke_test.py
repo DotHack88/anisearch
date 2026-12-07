@@ -8,7 +8,6 @@ Uso:
     python scripts/discord_bot/smoke_test.py
 """
 import asyncio
-import os
 import sys
 from pathlib import Path
 
@@ -19,14 +18,15 @@ sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 sys.path.insert(0, str(Path(__file__).parent))
 
+# config legge .env del repo (fallback) e le shell env (precedenza).
 import config
 
-TOKEN = os.getenv("BOT_TOKEN", "")
-GUILD_ID = os.getenv("GUILD_ID", "")
+TOKEN = config.BOT_TOKEN
+GUILD_ID = config.GUILD_ID
 
 if not TOKEN or not GUILD_ID:
-    sys.exit("Manca BOT_TOKEN e/o GUILD_ID. Esegui:\n"
-             "  set BOT_TOKEN=... && set GUILD_ID=...\n"
+    sys.exit("Manca BOT_TOKEN e/o GUILD_ID. Mettili in .env (root del repo) "
+             "oppure nella shell:\n  set BOT_TOKEN=... && set GUILD_ID=...\n"
              "poi: python scripts/discord_bot/smoke_test.py")
 
 import discord

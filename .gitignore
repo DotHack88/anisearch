@@ -15,3 +15,10 @@ build/
 
 .vercel
 .env*.local
+
+# Stato locale del bot Discord (ID server/canali/ruolo, ticket aperti):
+# un `git add -A` non deve mai portarli nel repo.
+scripts/discord_bot/guild_state.json
+scripts/discord_bot/tickets_state.json
+scripts/discord_bot/regole_state.json
+scripts/monitor_state.json

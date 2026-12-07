@@ -1,0 +1,105 @@
+"""Genera i banner-immagine delle 4 sezioni (header con immagine, stile foto).
+
+L'API v10 non espone gli header di categoria (client-only), quindi il banner
+si pubblica come immagine **pinnata** in cima al primo canale di ogni sezione.
+Uso:  python scripts/discord_bot/make_banners.py   (genera in out/banners/)
+"""
+import sys
+from pathlib import Path
+
+OUT_DIR = Path(__file__).resolve().parent.parent.parent / "out" / "banners"
+
+# (file, titolo, sottotitolo, colore sfondo)
+SECTIONS = [
+    ("banner_regole.png", "REGOLE", "🔴 vademecum del buon viaggio", (30, 32, 44)),
+    ("banner_informazioni.png", "INFORMAZIONI", "💡 annunci & uscite", (24, 40, 58)),
+    ("banner_chiacchierate.png", "CHIATTI", "💬 parla & condividi", (44, 30, 52)),
+    ("banner_supporto.png", "SUPPORTO", "🛟 aprici un ticket", (52, 30, 30)),
+]
+
+W, H = 1280, 360
+
+
+def _gradient(size, top, bottom):
+    """Gradiente verticale liscio top->bottom."""
+    from PIL import Image, ImageDraw
+    W, H = size
+    img = Image.new("RGB", size, top)
+    d = ImageDraw.Draw(img)
+    for y in range(H):
+        t = y / (H - 1)
+        col = tuple(int(top[i] + (bottom[i] - top[i]) * t) for i in range(3))
+        d.line([(0, y), (W, y)], fill=col)
+    return img
+
+
+def make_banners() -> list:
+    """Genera i 4 banner e ritorna i path (crea la dir out/banners/)."""
+    from PIL import ImageDraw, Image
+    import math
+
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    font_big = _font(110)
+    font_small = _font(42)
+
+    made = []
+    for fname, title, sub, bg in SECTIONS:
+        top = bg
+        bottom = tuple(min(255, c + 40) for c in bg)
+        img = _gradient((W, H), top, bottom)
+        d = ImageDraw.Draw(img)
+        # accento: triangolo diagonale in basso a destra, più chiaro
+        accent = tuple(min(255, c + 70) for c in bg)
+        d.polygon([(W, H - 160), (W, H), (W - 260, H)], fill=accent)
+        d.polygon([(W, H - 110), (W, H - 40), (W - 180, H)], fill=tuple(min(255, c + 90) for c in bg))
+        # testo
+        d.text((64, 88), title, font=font_big, fill=(246, 246, 252))
+        d.text((68, 244), sub, font=font_small, fill=(186, 190, 206))
+        p = OUT_DIR / fname
+        img.save(p)
+        made.append(p)
+    return made
+
+
+def _font(size: int):
+    from PIL import ImageFont
+    for cand in (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf"):
+        if Path(cand).exists():
+            try:
+                return ImageFont.truetype(cand, size)
+            except Exception:
+                continue
+    return ImageFont.load_default()
+
+
+if __name__ == "__main__":
+    paths = make_banners()
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    for p in paths:
+        print("generato:", p)
+
+
+async def publish_banner(channel, banner_file: str) -> bool:
+    """Pubblica il banner-sezione (immagine) PINNATO in cima a `channel`.
+
+    Il banner deve stare PRIMA di qualsiasi testo del canale: si pubblica
+    come primo messaggio e viene pinnato, quindi resta in cima anche dopo
+    che il canale riceve altri post. Idempotente: se il file è già pinnato
+    nel canale, non ne aggiunge un altro.
+
+    `channel`: TextChannel (o mock con `.pins()`, `.send()`, `msg.pin()`).
+    Ritorna True se pinnato (o già lo era), False se il PNG non esiste
+    (nessun banner da generare). Testabile senza client (vedi test_banners.py).
+    """
+    import discord
+    path = OUT_DIR / banner_file
+    if not path.exists():
+        return False
+    # Già pinnato? → niente doppio banner.
+    for msg in await channel.pins(limit=50):
+        if any(att.filename == banner_file for att in msg.attachments):
+            return True
+    file_obj = discord.File(str(path), filename=banner_file)
+    msg = await channel.send(content="", file=file_obj, reason="Banner sezione (pinnato)")
+    await msg.pin()
+    return True

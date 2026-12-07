@@ -33,6 +33,12 @@ if DATABASE_URL:
         DATABASE_URL,
         echo=False,
         future=True,
+        # Neon/pgBouncer chiudono le connessioni idle: pre_ping verifica e
+        # ricollega quelle morte; pool_recycle ricicla ogni 5 min (prima del
+        # timeout idle del server), così long-running client (bot) non
+        # incontrano mai una connessione "connection is closed".
+        pool_pre_ping=True,
+        pool_recycle=300,
     )
 else:
     # Fallback to local SQLite
@@ -212,7 +218,14 @@ class AnimeDatabase:
         self._init_lock = asyncio.Lock()
 
     async def _ensure_init(self) -> None:
-        """Lazy init: create tables on first async call, plus run migrations."""
+        """Lazy init: create tables on first async call, plus run migrations.
+
+        Le migrazioni DDL corrono in una transazione PROPRIA: su Postgres
+        una DDL fallita (es. colonna già presente) porta la transazione in
+        stato aborted, e un COMMIT finale diventerebbe ROLLBACK — facendo
+        perdere le tabelle appena create da create_all (es. discordlink).
+        Su SQLite il comportamento è tollerante, quindi il bug non si vede.
+        """
         if self._initialized:
             return
         async with self._init_lock:
@@ -220,29 +233,29 @@ class AnimeDatabase:
                 return
             async with engine.begin() as conn:
                 await conn.run_sync(SQLModel.metadata.create_all)
-                # Migration: add video_url column to episode table if missing
-                await self._migrate_add_video_url(conn)
+            await self._migrate_add_video_url()
             self._initialized = True
             logger.info("Database tables created / verified.")
 
-    async def _migrate_add_video_url(self, conn) -> None:
-        """Add video_url column to episode table if it doesn't exist."""
-        from sqlalchemy import text
-        try:
-            # Check if column exists using a lightweight query
-            result = await conn.execute(text(
-                "SELECT 1 FROM episode LIMIT 0"
-            ))
-            # If we get here, table exists. Try to add column if missing.
-            # Use try/except since ALTER TABLE ... ADD COLUMN IF NOT EXISTS
-            # works on both Postgres and SQLite
-            await conn.execute(text(
-                "ALTER TABLE episode ADD COLUMN video_url VARCHAR"
-            ))
+    async def _migrate_add_video_url(self) -> None:
+        """Add video_url column to legacy `episode` table if missing.
+
+        Prima di tentare l'ALTER controlla se la colonna c'è già (create_all
+        la mette nelle tabelle nuove; le tabelle Postgres legacy la
+        ricevevano dalla vecchia migrazione): niente statement DDL fallita,
+        niente transaction abort.
+        """
+        from sqlalchemy import text, inspect
+        async with engine.begin() as conn:
+            cols = await conn.run_sync(lambda c: inspect(c).get_columns("episode"))
+            if any(c["name"] == "video_url" for c in cols):
+                return
+            await conn.execute(text("ALTER TABLE episode ADD COLUMN video_url VARCHAR"))
             logger.info("Added video_url column to episode table")
-        except Exception as e:
-            # Column already exists or other error — ignore
-            logger.debug(f"video_url column check skipped: {e}")
+
+    async def ensure_schema(self) -> None:
+        """Pubblica: forza la creazione/verifica delle tabelle (lazy init)."""
+        await self._ensure_init()
 
     # ----- Basic operations -----
     async def count(self) -> int:

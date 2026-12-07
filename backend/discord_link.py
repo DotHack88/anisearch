@@ -20,6 +20,7 @@ import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from sqlalchemy import func
 from sqlmodel import select
 from sqlmodel.ext.asyncio.session import AsyncSession
 
@@ -36,6 +37,13 @@ def _engine():
 
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _norm_email(email: str) -> str:
+    """Normalizza per il confronto: Postgres è case-sensitive su `=` e gli
+    spazi residui (copia-incolla) farebbero fallire il match. Le email nel
+    DB possono avere casing diverso (es. `Tidus291@…`): lowercase+strip."""
+    return email.strip().lower()
 
 
 def _send_email_smtp(to: str, body: str) -> bool:
@@ -70,14 +78,18 @@ async def request_discord_code(email: str) -> tuple[Optional[str], str]:
     """Emette il codice di collegamento per ``email``.
 
     Ritorna ``(token, message)``. Se l'email non corrisponde a un utente,
-    ``(None, "email non trovata")``.
+    ``(None, "email non trovata")``. La ricerca è case-insensitive e
+    ignora spazi residui (vedi ``_norm_email``).
     """
+    email = _norm_email(email)
     token = secrets.token_urlsafe(8)
     expires_at = (datetime.now(timezone.utc) + timedelta(minutes=CODE_TTL_MINUTES)).isoformat()
     link = DiscordLink(token=token, user_id="", email=email, expires_at=expires_at)
 
     async with AsyncSession(_engine()) as s:
-        user = (await s.exec(select(User).where(User.email == email))).first()
+        user = (
+            await s.exec(select(User).where(func.lower(User.email) == email))
+        ).first()
         if not user:
             return None, "email non trovata"
         link.user_id = user.id
@@ -104,6 +116,7 @@ async def request_discord_code(email: str) -> tuple[Optional[str], str]:
 
 async def complete_discord_link(discord_id: str, email: str, code: str) -> Optional[str]:
     """Conferma il collegamento. Ritorna l'``user.id`` se valido, else None."""
+    email = _norm_email(email)
     now_iso = _utc_now_iso()
     async with AsyncSession(_engine()) as s:
         link = (
@@ -112,6 +125,7 @@ async def complete_discord_link(discord_id: str, email: str, code: str) -> Optio
         if not link:
             return None
         # Il codice deve appartenere all'email specificata e non essere scaduto.
+        # link.email è normalizzato alla creazione, confronto su normalizzato.
         if link.email != email or link.expires_at < now_iso:
             await s.delete(link)
             await s.commit()
