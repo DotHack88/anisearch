@@ -7,7 +7,7 @@ from typing import List, Dict, Optional, Any
 from datetime import timezone
 
 from sqlmodel import SQLModel, Field, select, col
-from sqlalchemy import func, delete
+from sqlalchemy import func, delete, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlmodel.ext.asyncio.session import AsyncSession
