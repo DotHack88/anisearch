@@ -246,11 +246,25 @@ AVATARS_DIR.mkdir(parents=True, exist_ok=True)
 app.mount("/avatars", StaticFiles(directory=str(AVATARS_DIR)), name="avatars")
 
 # --- Rate limiting setup ---
+
+def get_client_ip(request: Request) -> str:
+    """Chiave rate-limit: IP client reale, non quello del proxy.
+
+    Dietro il nginx del container Render (e proxy Vercel) `request.client.host`
+    è sempre 127.0.0.1, quindi con get_remote_address il limite diventava
+    globale (60/min per TUTTI gli utenti). nginx inoltra X-Forwarded-For
+    (proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for), di cui
+    la prima voce è l'IP del browser. Fallback: address remoto.
+    """
+    forwarded = request.headers.get("X-Forwarded-For", "")
+    first = forwarded.split(",")[0].strip()
+    return first or (request.client.host if request.client else "unknown")
+
+
 if _has_slowapi:
-    assert get_remote_address is not None
     assert Limiter is not None
     assert _rate_limit_exceeded_handler is not None
-    limiter = Limiter(key_func=get_remote_address)
+    limiter = Limiter(key_func=get_client_ip)
     app.state.limiter = limiter
     app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)  # type: ignore
 else:
@@ -606,6 +620,16 @@ async def download_episode(episode_id: str):
     """Proxy-stream the video file for offline download with Content-Length."""
     from starlette.responses import StreamingResponse
     import requests as dl_requests
+
+    # Risolvi l'URL episodio dallo scope locale (come in episode_video):
+    # precedentemente usava `episode_url`/`anime_slug` che non esistevano qui -> NameError -> 500.
+    ep = await db.get_episode(episode_id)
+    episode_url = ep["url"] if ep and ep.get("url") else None
+    anime_slug = None
+    if episode_url:
+        slug_match = re.search(r'/watch/([^/]+)/ep', episode_url)
+        if slug_match:
+            anime_slug = slug_match.group(1)
 
     result = await asyncio.to_thread(scraper.get_episode_video_url, episode_id, episode_url, anime_slug)
     video_url = result.get("video_url")
