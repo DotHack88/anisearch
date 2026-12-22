@@ -1,12 +1,13 @@
 """Immagine + messaggio di benvenuto PINNATI in cima a #📬 Benvenuto.
 
-Stesso pattern di `banners.publish_banner` e `regola.publish_rules`:
-una volta, pinnati, idempotente. Ordine di pubblicazione: **PRIMA**
-l'immagine, **POI** il messaggio — così, quando qualcuno apre i Pinned,
-la foto sta sopra il testo (come fanno i banner di /organizza).
+Contratto Pinned (2026-12-22): la lista Pinned di Discord mette in cima il
+pin PIÙ RECENTE. Questo modulo si occupa SOLO di garantire che la coppia
+(immagine welcome.png + embed di benvenuto) esista e sia pinnata, in
+ordine di flusso immagine-PRIMA/testo-DOPO. L'ordine "immagini in cima a
+tutta la lista Pinned" (banner di sezione, regole, testi...) è compito
+di `pinned.ensure_images_on_top`, eseguito al boot del bot.
 
-Uso: `publish_welcome(guild, image_path)` dal setup_hook di main.py
-(dopo /setup-rooms, quando la stanza #📬 Benvenuto esiste).
+Uso: `publish_welcome(guild, image_path)` dal setup_hook di main.py.
 Testabile senza client (vedi test_welcome.py).
 """
 from pathlib import Path
@@ -40,16 +41,9 @@ def _find_welcome_channel(channels: list):
 
 
 async def publish_welcome(guild, image_path: Path) -> dict:
-    """Pubblica (una volta) immagine + messaggio benvenuto, PINNATI, in #📬 Benvenuto.
-
-    Ordine garantito nel flusso del canale: **l'immagine è IN ALTO (sopra) e
-    il testo è SOTTO** — l'immagine viene pubblicata PRIMA del testo, quindi
-    in ordine cronologico (e di scroll-up) sta al di sopra.
-
-    Auto-riordino: se esiste già una coppia pinnata nell'ordine SBAGLIATO
-    (testo sopra immagine, es. post di vecchie versioni) o incompleta, la
-    rimuove e ripubblica la coppia nel verso giusto (solo se il file
-    immagine esiste). Idempotente quando l'ordine è già corretto.
+    """Pubblica (una volta) immagine + messaggio benvenuto, PINNATI, in
+    #📬 Benvenuto (immagine PRIMA nel flusso, testo DOPO). Idempotente:
+    se la coppia è già pinnata non rispedisce niente.
 
     Ritorna {"image_pinned", "message_pinned"} — False se la stanza manca
     (/setup-rooms ancora da fare); "image_pinned" False anche se il file
@@ -65,39 +59,36 @@ async def publish_welcome(guild, image_path: Path) -> dict:
     pins = await ch.pins(limit=50)
     img_msg = next((m for m in pins if any(att.filename == IMAGE_FILENAME for att in m.attachments)), None)
     txt_msg = next((m for m in pins if any(getattr(e, "title", None) == WELCOME_TITLE for e in m.embeds)), None)
-    img_ts = getattr(img_msg, "timestamp", None)
-    txt_ts = getattr(txt_msg, "timestamp", None)
-    wrong_order = bool(img_msg and txt_msg and img_ts and txt_ts and img_ts > txt_ts)
-
-    has_img = Path(image_path).exists()
 
     # Caso senza immagine: al più pubblico il testo (una volta), nient'altro.
-    if not has_img:
+    # (discord.py: send() non accetta `reason` — l'audit log è solo per le
+    #  operazioni su canali/ruoli, non per i nuovi messaggi.)
+    if not Path(image_path).exists():
         if txt_msg is None:
-            msg = await ch.send(embed=discord.Embed.from_dict(welcome_embed()),
-                                reason="Benvenuto AniSearch: testo (pinnato)")
+            msg = await ch.send(embed=discord.Embed.from_dict(welcome_embed()))
             await msg.pin()
         return {"image_pinned": False, "message_pinned": True}
 
-    # Immagine disponibile: lo stato finale deve essere IMG → TESTO.
-    # Se manca uno dei due o l'immagine è PIÙ RECENTE del testo (quindi in
-    # basso nel flusso), rimuovo la coppia vecchia e la ripublicco in ordine.
-    if not (img_msg and txt_msg and not wrong_order):
+    if img_msg is None or txt_msg is None:
+        # Coppia incompleta: cancello i frammenti e ripubblica la coppia
+        # intera (immagine IN ALTO nel flusso). L'ordine "immagine in cima
+        # alla Pinned" lo garantisce pinned.ensure_images_on_top al boot.
         for m in (img_msg, txt_msg):
             if m is not None:
                 try:
-                    await m.delete(reason="Riordino benvenuto: immagine sopra, testo sotto")
+                    await m.delete()
                 except Exception:
                     pass
-        msg = await ch.send(
+        img_msg = await ch.send(
             content="",
             file=discord.File(str(image_path), filename=IMAGE_FILENAME),
-            reason="Benvenuto AniSearch: immagine (in testa, pinnata)",
         )
-        await msg.pin()
-        msg = await ch.send(
+        txt_msg = await ch.send(
             embed=discord.Embed.from_dict(welcome_embed()),
-            reason="Benvenuto AniSearch: testo (sotto l'immagine, pinnato)",
         )
-        await msg.pin()
+        await txt_msg.pin()
+        await img_msg.pin()
+        return {"image_pinned": True, "message_pinned": True}
+
+    # Coppia completa e pinnata: nient'altro da fare (idempotenza).
     return {"image_pinned": True, "message_pinned": True}

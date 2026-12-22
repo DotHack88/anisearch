@@ -157,7 +157,6 @@ async def publish_rules(guild) -> "discord.Message | None":
     msg = await ch.send(
         embed=discord.Embed.from_dict(rules_embed()),
         view=RegoleView(),
-        reason="Regole AniSearch (pulsante di accettazione)",
     )
     await msg.pin()
     return msg

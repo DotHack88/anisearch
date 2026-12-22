@@ -100,6 +100,6 @@ async def publish_banner(channel, banner_file: str) -> bool:
         if any(att.filename == banner_file for att in msg.attachments):
             return True
     file_obj = discord.File(str(path), filename=banner_file)
-    msg = await channel.send(content="", file=file_obj, reason="Banner sezione (pinnato)")
+    msg = await channel.send(content="", file=file_obj)
     await msg.pin()
     return True

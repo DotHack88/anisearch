@@ -42,6 +42,7 @@ import regole
 import sections
 import voicer
 import welcome
+import pinned
 
 # Immagine del benvenuto (04 "Sigillo"): generata in out/welcome/, qui il
 # copy che il bot usa per il pin e l'allegato del messaggio di join.
@@ -86,18 +87,55 @@ class AniSearchBot(discord.Client):
         guild = discord.Object(id=int(config.GUILD_ID))
         self.tree.copy_global_to(guild=guild)
         await self.tree.sync(guild=guild)
+        # Il `discord.Object` non ha cache dei canali: regole/benvenuto
+        # leggono guild.text_channels, quindi qui serve la guild REALE
+        # (fetch_guild + cache, come in _ensure_lobby). Senza il fetch il
+        # publish falliva silenziosamente al boot ("'Object' has no
+        # attribute 'text_channels'").
+        real_guild = await self.fetch_guild(int(config.GUILD_ID))
         # Pubblica (una volta, pinnata) le regole in #📜 Regole: il gate del
         # Rito (regole_accepted) le presuppone. Idempotente.
         try:
-            await regole.publish_rules(guild)
+            await regole.publish_rules(real_guild)
         except Exception as exc:
             print(f"⚠️ Regole non pubblicate (stanza mancante?): {exc}")
         # Benvenuto pinnato in #📬 Benvenuto: PRIMA l'immagine, POI il
         # messaggio (ordine dei pin = ordine di lettura). Idempotente.
         try:
-            await welcome.publish_welcome(guild, _WELCOME_IMAGE)
+            await welcome.publish_welcome(real_guild, _WELCOME_IMAGE)
         except Exception as exc:
             print(f"⚠️ Benvenuto non pubblicato (stanza mancante?): {exc}")
+        # Banner-immagine di sezione pinnati in cima al primo canale di ogni
+        # sezione (stesso passo di /organizza, idempotente: un banner già
+        # pinnato non viene riduplicato). Attenzione: la guild di
+        # fetch_guild è "parziale" (cache canali vuoti), quindi i piani si
+        # costruiscono sui canali REST, non su real_guild.text_channels.
+        try:
+            fetched = await real_guild.fetch_channels()
+            cats_norm = {sections.norm_name(c.name) for c in fetched
+                         if c.type == discord.ChannelType.category}
+            text_chans = [c for c in fetched if c.type == discord.ChannelType.text]
+            # Attenzione: categorie e canali possono avere lo stesso nome
+            # normalizzato ('🔴 REGOLE' e '📜 Regole' -> entrambi 'regole'):
+            # il piano canali si costruisce SOLO sui testuali, altrimenti la
+            # categoria "ruberebbe" il nome e publish_banner ci cadrebbe sopra
+            # (CategoryChannel non ha .pins()).
+            chans_norm = {sections.norm_name(c.name) for c in text_chans}
+            chan_by_norm = {sections.norm_name(c.name): c for c in text_chans}
+            for op in sections.plan_layout(cats_norm, chans_norm):
+                if op.get("kind") != "banner":
+                    continue
+                chan = chan_by_norm.get(op["channel"])
+                if chan is not None:
+                    await banners.publish_banner(chan, op["banner"])
+        except Exception as exc:
+            print(f"⚠️ Banner sezioni non pubblicati: {exc}")
+        # Le immagini pinnate (benvenuto + banner di sezione) restano IN CIMA
+        # alla lista Pinned di ogni canale: ri-pinnate per ultime. Idempotente.
+        try:
+            await pinned.ensure_images_on_top(self, config.GUILD_ID)
+        except Exception as exc:
+            print(f"⚠️ Ripin immagini non riuscito (manca perm. Pinned?): {exc}")
         print(f"✅ Bot pronto. Comandi registrati come guild commands su {config.GUILD_ID}")
 
     async def _ensure_lobby(self):
@@ -578,6 +616,14 @@ async def organizza(interaction: discord.Interaction):
                 # categoria — passarla sbagliata sposterà la stanza in cima.
                 await chan.edit(category=target, reason=f"Sezione {target.name}")
                 moved.append(chan.name)
+
+        # Le immagini pinnate (banner di sezione) restano IN CIMA alla lista
+        # Pinned di ogni canale: ri-pinnate per ultime. Idempotente.
+        for op in plan:
+            if op.get("kind") == "banner":
+                chan = chan_by_norm.get(op["channel"])
+                if chan is not None:
+                    await pinned.keep_images_on_top(chan)
 
         msg = (f"✅ Sezioni pronte. Banner: {bannered or 'nessuno'}; "
                f"categorie create: {created or 'nessuna'}; "

@@ -1,6 +1,14 @@
-"""Test unitari di welcome.py (ordine immagine-sopra/testo-sotto, idempotenza)."""
+"""Test unitari di welcome.py.
+
+Contratto (2026-12-22): `publish_welcome` si occupa SOLO di garantire che
+la coppia (immagine welcome.png + embed di benvenuto) esista e sia pinnata,
+in ordine di flusso immagine-PRIMA/testo-DOPO. È idempotente: se la coppia
+è già pinnata non rispedisce niente.
+
+L'ordine "immagini in cima alla lista Pinned (sopra a testi e banner)" è
+compito di `pinned.ensure_images_on_top` (vedi test_pinned.py), NON di qui.
+"""
 import sys
-from datetime import datetime
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,29 +19,27 @@ sys.path.insert(0, str(Path(__file__).parent))
 import welcome
 
 
-def _msg(filename=None, title=None):
-    m = MagicMock()
-    m.pin = AsyncMock()
-    m.delete = AsyncMock()
-    m.attachments = [MagicMock(filename=filename)] if filename else []
-    m.embeds = [MagicMock(title=title)] if title else []
-    return m
-
-
-def _channel():
-    """Canale-mock: pins() ritorna 'pinned' (mutabile dal test); send()
-    aggiunge messaggi vivi con allegati/embed reali."""
+def _channel(seq=None):
+    """Canale-mock: pins() ritorna 'pinned' (mutabile); send() aggiunge
+    messaggi vivi; `seq` registra l'ordine delle pin sul testo/immagine."""
     ch = MagicMock()
     ch.name = "📬 Benvenuto"
     pinned = []
 
     def _fake_send(**kw):
         m = MagicMock()
-        m.pin = AsyncMock()
         m.delete = AsyncMock()
+        m.pinned_at = None
         m.timestamp = None
         m.attachments = [MagicMock(filename=kw["file"].filename)] if "file" in kw else []
         m.embeds = [kw["embed"]] if "embed" in kw else []
+        tag = "img" if kw.get("embed") is None else "txt"
+
+        def _pin(*a, **k):
+            if seq is not None:
+                seq.append(f"pin:{tag}")
+
+        m.pin = AsyncMock(side_effect=_pin)
         pinned.append(m)
         return m
 
@@ -42,47 +48,68 @@ def _channel():
     return ch, pinned
 
 
+def _old_msg(kind):
+    """Messaggio già pinnato (immagine o testo) ritrovato in pins()."""
+    m = MagicMock()
+    m.delete = AsyncMock()
+    m.pinned_at = None
+    if kind == "img":
+        m.attachments = [MagicMock(filename=welcome.IMAGE_FILENAME)]
+        m.embeds = []
+    else:
+        m.attachments = []
+        m.embeds = [MagicMock(title=welcome.WELCOME_TITLE)]
+    return m
+
+
 @pytest.mark.asyncio
-async def test_ordine_immagine_in_testo_sotto(tmp_path) -> None:
+async def test_canale_vuoto_crea_coppia(tmp_path) -> None:
     img = tmp_path / "w.png"
     img.write_bytes(b"x")
-    ch, pinned = _channel()
+    seq = []
+    ch, pinned = _channel(seq)
     out = await welcome.publish_welcome(MagicMock(text_channels=[ch]), img)
     assert out == {"image_pinned": True, "message_pinned": True}
     assert len(pinned) == 2
-    # il PRIMO post è l'immagine (allegato welcome.png), il SECONDO l'embed
-    assert pinned[0].attachments and pinned[0].attachments[0].filename == welcome.IMAGE_FILENAME
-    assert pinned[1].embeds and pinned[1].embeds[0].title == welcome.WELCOME_TITLE
-    assert pinned[0].pin.await_count == 1
-    assert pinned[1].pin.await_count == 1
-    # ri-publish con ordine corretto: zero post, zero pin in più
+    # flusso: immagine PRIMA, testo DOPO
+    assert pinned[0].attachments[0].filename == welcome.IMAGE_FILENAME
+    assert pinned[1].embeds[0].title == welcome.WELCOME_TITLE
+    # entrambi pinnati (ordine di pin: testo prima, immagine dopo -> immagine
+    # più recente = in cima, coerente con pinned.ensure_images_on_top)
+    assert seq == ["pin:txt", "pin:img"]
+    # ri-publish: coppia già pinnata -> zero post
     await welcome.publish_welcome(MagicMock(text_channels=[ch]), img)
+    assert ch.send.await_count == 2
+    assert seq == ["pin:txt", "pin:img"]
+
+
+@pytest.mark.asyncio
+async def test_idempotente_coppia_gia_pinnata(tmp_path) -> None:
+    img = tmp_path / "w.png"
+    img.write_bytes(b"x")
+    ch, pinned = _channel()
+    pinned.extend([_old_msg("img"), _old_msg("txt")])
+    out = await welcome.publish_welcome(MagicMock(text_channels=[ch]), img)
+    assert out == {"image_pinned": True, "message_pinned": True}
+    ch.send.assert_not_awaited()  # niente post
     assert len(pinned) == 2
 
 
 @pytest.mark.asyncio
-async def test_ordine_sbagliato_riordina(tmp_path) -> None:
-    """Testo PIÙ RECENTE di immagine (sopra) → si rimuove e si riordina
-    immagine-sopra/testo-sotto (il caso dello screenshot)."""
+async def test_coppia_incompleta_ripubblica(tmp_path) -> None:
     img = tmp_path / "w.png"
     img.write_bytes(b"x")
     ch, pinned = _channel()
-    old_img = _msg(filename=welcome.IMAGE_FILENAME)
-    old_txt = _msg(title=welcome.WELCOME_TITLE)
-    old_img.timestamp = datetime(2026, 12, 7, 1, 12)  # immagine vecchia
-    old_txt.timestamp = datetime(2026, 12, 7, 0, 44)   # testo... più vecchio?
-    # ordine sbagliato = immagine PIÙ RECENTE del testo (quindi sotto)
-    old_img.timestamp = datetime(2026, 12, 7, 1, 12)
-    old_txt.timestamp = datetime(2026, 12, 7, 0, 44)
-    pinned.extend([old_txt, old_img])  # flusso: testo sopra, immagine sotto
+    old_txt = _old_msg("txt")
+    old_txt.delete = AsyncMock()
+    pinned.append(old_txt)  # c'è solo il testo, manca l'immagine
     out = await welcome.publish_welcome(MagicMock(text_channels=[ch]), img)
     assert out == {"image_pinned": True, "message_pinned": True}
-    old_img.delete.assert_awaited_once()
     old_txt.delete.assert_awaited_once()
-    assert len(pinned) == 4  # 2 vecchi (da togliere) + 2 nuovi
-    new_img, new_txt = pinned[2], pinned[3]
-    assert new_img.attachments[0].filename == welcome.IMAGE_FILENAME
-    assert new_txt.embeds[0].title == welcome.WELCOME_TITLE
+    # vecchio txt + nuova img + nuovo txt
+    assert len(pinned) == 3
+    assert pinned[1].attachments[0].filename == welcome.IMAGE_FILENAME
+    assert pinned[2].embeds[0].title == welcome.WELCOME_TITLE
 
 
 @pytest.mark.asyncio
@@ -95,7 +122,7 @@ async def test_canale_mancante_nessun_crash() -> None:
 
 
 @pytest.mark.asyncio
-async def test_immagine_mancante_solo_testo() -> None:
+async def test_immagine_mancante_solo_testo(tmp_path) -> None:
     ch, pinned = _channel()
     out = await welcome.publish_welcome(MagicMock(text_channels=[ch]), Path("nope.png"))
     assert out["image_pinned"] is False
