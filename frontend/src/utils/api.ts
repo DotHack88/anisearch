@@ -72,7 +72,11 @@ export const getAnimeDetail = async (id: string) => (await api.get<Anime & { epi
 export const getStatus = async () => (await api.get('/status')).data
 export const getCatalog = async (params: Record<string, unknown>) => (await api.get<CatalogResponse>('/catalog', { params })).data
 export const getFilters = async () => (await api.get('/filters')).data
-export const getEpisodeVideo = async (episodeId: string) => (await api.get<{ video_url: string }>(`/episode/${episodeId}/video`)).data
+export const getEpisodeVideo = async (episodeId: string, timeoutMs: number = 90000) => {
+  // Timeout lungo: il primo video dopo l'inattività può pagare il cold-start
+  // del backend (Render), che impiega fino a ~60s a svegliarsi.
+  return (await api.get<{ video_url: string }>(`/episode/${episodeId}/video`, { timeout: timeoutMs })).data
+}
 export const saveWatchProgress = async (animeId: string, episodeId: string) => (await api.post(`/watch/${animeId}`, null, { params: { episode_id: episodeId } })).data;
 export const deleteWatchProgress = async (animeId: string, episodeId: string) => (await api.delete(`/watch/${animeId}`, { params: { episode_id: episodeId } })).data
 export const getWatchProgress = async (animeId: string) => (await api.get(`/watch/${animeId}`)).data

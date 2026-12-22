@@ -31,8 +31,12 @@ class FakeDB:
             },
         }
 
+    def seed(self, episode_id, video_url, video_url_at=None):
+        self.episodes[episode_id] = {"id": episode_id, "video_url": video_url, "video_url_at": video_url_at}
+
     async def get_episode(self, episode_id):
-        return self.episodes.get(episode_id)
+        ep = self.episodes.get(episode_id)
+        return {k: v for k, v in ep.items() if v is not None} if ep else None
 
     async def update_episode_video_url(self, episode_id, video_url):
         self.updated.append((episode_id, video_url))
@@ -120,3 +124,39 @@ def test_rate_limit_key_falls_back_to_remote_address():
     req.headers = {}
     req.client.host = "8.8.4.4"
     assert get_client_ip(req) == "8.8.4.4"
+
+
+# ---- P1-4: TTL della cache video_url (evita di servire link morti all'infinito) ----
+from datetime import datetime, timedelta, timezone
+
+
+def _iso(hours_ago: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+
+
+async def test_video_endpoint_serves_fresh_cache_without_scraping(client):
+    """Cache con timestamp recente -> serve subito, niente re-scrape."""
+    client.db.seed("p5uzx", "https://cached.example/v.mp4", _iso(0.1))
+    r = await client.get("/episode/p5uzx/video")
+    assert r.status_code == 200
+    assert r.json()["video_url"] == "https://cached.example/v.mp4"
+    assert client.scraper.calls == []
+
+
+async def test_video_endpoint_re_resolves_stale_cache(client):
+    """Cache con timestamp oltre il TTL -> re-risoluzione dallo scraper."""
+    from backend.main import VIDEO_CACHE_TTL_HOURS
+    client.db.seed("p5uzx", "https://dead.example/v.mp4", _iso(VIDEO_CACHE_TTL_HOURS + 1))
+    r = await client.get("/episode/p5uzx/video")
+    assert r.status_code == 200
+    # lo scraper (fake) restituisce https://example.com/v.mp4
+    assert r.json()["video_url"] == "https://example.com/v.mp4"
+    assert client.db.updated  # la cache e' stata aggiornata
+
+
+async def test_video_endpoint_re_resolves_legacy_cache_without_timestamp(client):
+    """Cache legacy (video_url senza video_url_at) -> considerata stale."""
+    client.db.seed("p5uzx", "https://legacy.example/v.mp4", None)
+    r = await client.get("/episode/p5uzx/video")
+    assert r.status_code == 200
+    assert r.json()["video_url"] == "https://example.com/v.mp4"

@@ -11,6 +11,7 @@ import asyncio
 import logging
 import warnings
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 from contextlib import asynccontextmanager
@@ -577,17 +578,40 @@ async def anime_detail(anime_id: str):
 
 
 
+# TTL della cache video_url (ore). Un link MP4 a monte può morire: dopo il
+# TTL l'endpoint re-risolve lo stream invece di servire la cache. Le righe
+# legacy senza `video_url_at` sono trattate come stale (re-risolve una volta
+# e poi ottiene il timestamp).
+VIDEO_CACHE_TTL_HOURS = 12
+
+
+def _video_cache_fresh(ep: dict) -> bool:
+    """True se la cache video di `ep` esiste ed è entro il TTL."""
+    ts = ep.get("video_url_at")
+    if not ts:
+        return False  # riga legacy: re-risolve per stampare video_url_at
+    try:
+        parsed = datetime.fromisoformat(ts)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return datetime.now(timezone.utc) - parsed < timedelta(hours=VIDEO_CACHE_TTL_HOURS)
+    except (ValueError, TypeError):
+        return False
+
+
 @app.get("/episode/{episode_id}/video")
 @limiter.limit("60/minute") if limiter else lambda f: f
 async def episode_video(request: Request, episode_id: str):
     """Get the direct video stream URL for an episode."""
     try:
-        # First check if we already have a cached URL in the database
+        # First check if we already have a cached URL in the database.
+        # La cache è servita solo finché è "fresca" (TTL): un link MP4 a monte
+        # può morire; senza TTL resterebbe servito all'infinito.
         ep = await db.get_episode(episode_id)
-        if ep and ep.get("video_url"):
+        if ep and ep.get("video_url") and _video_cache_fresh(ep):
             return {"video_url": ep["video_url"]}
 
-        # Otherwise fetch fresh from the source (pass episode_url from DB so scraper can find the page)
+        # Cache assente/stale -> fetch fresh from the source (pass episode_url from DB so scraper can find the page)
         episode_url = ep["url"] if ep and ep.get("url") else None
         # Extract anime slug from episode URL (e.g., /watch/{slug}-ID/ep-NUM)
         anime_slug = None

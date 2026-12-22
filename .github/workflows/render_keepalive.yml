@@ -1,0 +1,25 @@
+name: Render Keep-Alive
+
+# Il piano gratuito di Render mette il servizio a sleep dopo ~15 min di
+# inattività: la prima richiesta paga il cold-start (fino a ~60s) e, se il
+# frontend ha un timeout corto, il primo episodio fallisce. Un ping al
+# pubblico /api/status mantiene la funzione sveglia.
+on:
+  schedule:
+    - cron: '*/10 * * * *' # ogni 10 minuti
+  workflow_dispatch:
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping the Render service
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 90 \
+              "https://anisearch-8jph.onrender.com/api/status")
+            echo "attempt $i => HTTP $code"
+            [ "$code" = "200" ] && break
+            sleep 10
+          done
+          [ "$code" = "200" ] || (echo "::error::Render keep-alive failed" && exit 1)
