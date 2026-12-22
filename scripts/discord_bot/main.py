@@ -38,7 +38,7 @@ from setup_rooms import setup_rooms
 from tickets import ticket_embed, ticket_close_embed, thread_name, save_state as ticket_save, close_state as ticket_close, load_state as ticket_state
 from releases import build_release_embed
 import banners
-import regola
+import regole
 import sections
 import voicer
 import welcome
@@ -81,7 +81,7 @@ class AniSearchBot(discord.Client):
         await self._ensure_lobby()
         # Pulsante ✅ persistente delle regole: va registrato UNA SOLA VOLTA
         # al boot (timeout=None) così sopravvive ai restart del bot.
-        self.add_view(regola.RegoleView())
+        self.add_view(regole.RegoleView())
         # Trasforma i comandi del tree in guild commands e li sincronizza.
         guild = discord.Object(id=int(config.GUILD_ID))
         self.tree.copy_global_to(guild=guild)
@@ -89,7 +89,7 @@ class AniSearchBot(discord.Client):
         # Pubblica (una volta, pinnata) le regole in #📜 Regole: il gate del
         # Rito (regole_accepted) le presuppone. Idempotente.
         try:
-            await regola.publish_rules(guild)
+            await regole.publish_rules(guild)
         except Exception as exc:
             print(f"⚠️ Regole non pubblicate (stanza mancante?): {exc}")
         # Benvenuto pinnato in #📬 Benvenuto: PRIMA l'immagine, POI il
@@ -171,9 +171,9 @@ class AniSearchBot(discord.Client):
 
     def _regole_gate(self, guild_id: str):
         """Callabile (user_id_str) -> bool per il Rito: True solo se l'utente
-        ha premuto ✅ sulle regole (regola.py). Legato alla guild corrente."""
+        ha premuto ✅ sulle regole (regole.py). Legato alla guild corrente."""
         def gate(user_id: str) -> bool:
-            return regola.rules_accepted(guild_id, user_id)
+            return regole.rules_accepted(guild_id, user_id)
         return gate
 
     async def on_member_join(self, member):
