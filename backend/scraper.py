@@ -560,27 +560,39 @@ class AnimeWorldScraper:
         # Strategy 1: Parse from data-slug attributes (.or.at format)
         # or data-episode-id + data-id attributes (.ac format)
         for a in soup.find_all("a", href=True):
-            # Try data-slug first (.or.at format)
+            ep_short_id = str(a.get("data-id", "") or "").strip()
             ep_num = a.get("data-slug", "")
-            if not ep_num:
-                # Try .ac format: data-episode-id + data-id
-                ep_id_val = a.get("data-episode-id", "")
-                ep_short_id = a.get("data-id", "")
-                if ep_id_val and ep_short_id:
-                    # Use episode number from data-episode-num or data-num
-                    ep_num_elem = a.get("data-episode-num") or a.get("data-num")
-                    ep_num = ep_num_elem if ep_num_elem else ep_short_id
-                else:
-                    continue
+            if ep_short_id:
+                # .ac format: lo short-id (data-id) è univoco GLOBALMENTE e
+                # accettato dall'API della fonte -> usato come id episodio.
+                # Il vecchio id generico "ep-{numero}" collideva sulla PK
+                # globale della tabella episode: il primo anime indicizzato
+                # "occupava" ep-1...ep-N per tutti gli altri e l'endpoint
+                # video serviva a tutti lo stesso MP4 (bug 2026-12-22).
+                num_elem = a.get("data-episode-num") or a.get("data-num")
+                ep_num = num_elem if num_elem else ep_short_id
+            elif not ep_num:
+                continue
 
             ep_num_clean = str(ep_num).strip()
             if not ep_num_clean or ep_num_clean in seen_ep:
                 continue
             seen_ep.add(ep_num_clean)
 
-            ep_id = f"ep-{ep_num_clean}"
-            # Build episode URL: /watch/{anime_slug}/ep-{number} or keep original
-            ep_url = f"{base_url}/watch/{anime_slug}/ep-{ep_num_clean}" if anime_slug else ""
+            href = a.get("href", "")
+            if ep_short_id:
+                # .ac: id = short-id (univoco); URL dall'href reale della
+                # pagina (/play/slug.ID/SHORTID — non /watch/..., che sui
+                # domini .ac non esiste)
+                ep_id = ep_short_id
+                ep_url = href if href.startswith("http") else f"{base_url}{href}"
+            else:
+                # .or.at (data-slug): senza short-id, si scope l'id allo
+                # slug dell'anime per non collidere tra anime
+                ep_id = f"{anime_slug}-ep-{ep_num_clean}" if anime_slug else f"ep-{ep_num_clean}"
+                ep_url = f"{base_url}/watch/{anime_slug}/ep-{ep_num_clean}" if anime_slug else (
+                    href if href.startswith("http") else f"{base_url}{href}"
+                )
 
             # Cache key includes anime slug to avoid cross-anime collisions
             cache_key = f"{anime_slug or 'unknown'}-{ep_id}" if anime_slug else ep_id
@@ -663,11 +675,13 @@ class AnimeWorldScraper:
                     continue
                 seen.add(short_id)
 
-                cache_key = f"{anime_slug or 'unknown'}-ep-{short_id}"
+                # Lo short-id è univoco globalmente -> id episodio senza
+                # prefisso ep- (evita collisioni sulla PK della tabella)
+                cache_key = f"{anime_slug or 'unknown'}-{short_id}"
                 episodes.append({
                     "number": text,
                     "url": f"{self.BASE_URL}{href}",
-                    "id": f"ep-{short_id}",
+                    "id": short_id,
                     "title": text,
                     "video_url": self._ep_video_cache.get(cache_key, ""),
                 })

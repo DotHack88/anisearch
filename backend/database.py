@@ -120,7 +120,7 @@ class Notification(SQLModel, table=True):
     episode_id: str = Field(foreign_key="episode.id")
     message: str
     is_read: bool = Field(default=False)
-    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = Field(default_factory=lambda: dt.datetime.now(timezone.utc).isoformat())
 
 class PushSubscription(SQLModel, table=True):
     id: Optional[int] = Field(default=None, primary_key=True)
@@ -128,13 +128,13 @@ class PushSubscription(SQLModel, table=True):
     endpoint: str = Field(unique=True)
     auth: str
     p256dh: str
-    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = Field(default_factory=lambda: dt.datetime.now(timezone.utc).isoformat())
 
 class PasswordReset(SQLModel, table=True):
     token: str = Field(primary_key=True)
     user_id: str = Field(foreign_key="user.id", index=True)
     expires_at: str
-    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = Field(default_factory=lambda: dt.datetime.now(timezone.utc).isoformat())
 
 class DiscordLink(SQLModel, table=True):
     token: str = Field(primary_key=True)
@@ -236,6 +236,7 @@ class AnimeDatabase:
                 await conn.run_sync(SQLModel.metadata.create_all)
             await self._migrate_add_video_url()
             await self._migrate_add_video_url_at()
+            await self._migrate_purge_generic_episodes()
             self._initialized = True
             logger.info("Database tables created / verified.")
 
@@ -264,6 +265,45 @@ class AnimeDatabase:
                 return
             await conn.execute(text("ALTER TABLE episode ADD COLUMN video_url_at VARCHAR"))
             logger.info("Added video_url_at column to episode table")
+
+    async def _migrate_purge_generic_episodes(self) -> None:
+        """One-shot purge of legacy generic episode ids ("ep-{N}").
+
+        Bug 2026-12-22: il vecchio parser generava id episodio generici
+        (ep-1, ep-2, ...) identici per ogni anime. La PK globale della
+        tabella episode faceva sì che il primo anime indicizzato "occupasse"
+        ep-1...ep-N per tutti gli altri, e l'endpoint /episode/{id}/video
+        serviva a tutti lo stesso MP4 (la cache video_url, TTL 12h).
+
+        Il nuovo parser usa short-id univoci globalmente (animeworld.ac) o
+        id scoped allo slug (or.at), quindi le righe legacy sono quelle con
+        id esatto "ep-{numero}" (prefisso ep- seguito da cifre). Si usa
+        SUBSTR/IN (portabile tra SQLite e Postgres) e NON
+        LIKE 'ep-[0-9]%': la character class [0-9] del LIKE è un
+        estensione PostgreSQL; su SQLite i caratteri [ ] verrebbero
+        trattati come letterali e la riga non verrebbe mai tolta.
+        (Il semplice 'ep-%' rischierebbe di colpire short-id reali che
+        per caso cominciano per "ep".)
+
+        DDL+DML in una transazione propria (come le altre migration):
+        su Postgres uno statement fallito abortirebbe la transazione e il
+        COMMIT finale diverrebbe ROLLBACK. Gli orfani (watchprogress,
+        notification) si cancellano PRIMA: la FK episode_id -> episode.id
+        impedirebbe il DELETE della riga genitore in caso contrario.
+        """
+        from sqlalchemy import text
+        _D = "('0','1','2','3','4','5','6','7','8','9')"
+        _PRED = f"LIKE 'ep-_%' AND SUBSTR(episode_id, 4, 1) IN {_D}" if False else None
+        # predicate per la colonna episode_id (orfani)
+        ep_pred = f"episode_id LIKE 'ep-_%' AND SUBSTR(episode_id, 4, 1) IN {_D}"
+        # predicate per la colonna id (episode)
+        id_pred = f"id LIKE 'ep-_%' AND SUBSTR(id, 4, 1) IN {_D}"
+        async with engine.begin() as conn:
+            await conn.execute(text(f"DELETE FROM watchprogress WHERE {ep_pred}"))
+            await conn.execute(text(f"DELETE FROM notification WHERE {ep_pred}"))
+            res = await conn.execute(text(f"DELETE FROM episode WHERE {id_pred}"))
+            n = res.rowcount if res.rowcount and res.rowcount > 0 else 0
+            logger.info(f"Purged {n} legacy generic episode rows (id ep-{{digits}})")
 
     async def ensure_schema(self) -> None:
         """Pubblica: forza la creazione/verifica delle tabelle (lazy init)."""
