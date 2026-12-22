@@ -84,8 +84,12 @@ async def publish_banner(channel, banner_file: str) -> bool:
 
     Il banner deve stare PRIMA di qualsiasi testo del canale: si pubblica
     come primo messaggio e viene pinnato, quindi resta in cima anche dopo
-    che il canale riceve altri post. Idempotente: se il file è già pinnato
-    nel canale, non ne aggiunge un altro.
+    che il canale riceve altri post.
+
+    Idempotenza per CONTENUTO, non solo per nome: se il PNG è stato
+    rigenerato (size del file diversa dall'attachment pinnato), il post
+    vecchio viene cancellato e il banner nuovo ripubblicato+pinnato —
+    altrimenti il vecchio resterebbe in cima per sempre (bug 2026-12-22).
 
     `channel`: TextChannel (o mock con `.pins()`, `.send()`, `msg.pin()`).
     Ritorna True se pinnato (o già lo era), False se il PNG non esiste
@@ -95,10 +99,34 @@ async def publish_banner(channel, banner_file: str) -> bool:
     path = OUT_DIR / banner_file
     if not path.exists():
         return False
-    # Già pinnato? → niente doppio banner.
+    file_size = path.stat().st_size
+
+    stale = False
     for msg in await channel.pins(limit=50):
-        if any(att.filename == banner_file for att in msg.attachments):
+        att = next((a for a in msg.attachments if a.filename == banner_file), None)
+        if att is None:
+            continue
+        att_size = getattr(att, "size", None)
+        if att_size is None:
+            # size non disponibile (mock legacy / payload assente): si assume
+            # aggiornato — non si ripubblica (evita doppi pin a ogni avvio).
             return True
+        if att_size == file_size:
+            return True  # banner già in piedi
+        stale = True
+        break
+
+    if stale:
+        # Trova il post del vecchio banner e cancellalo (delete() in
+        # discord.py 2.7.1 non accetta `reason` sui messaggi).
+        for msg in await channel.pins(limit=50):
+            if any(a.filename == banner_file for a in msg.attachments):
+                try:
+                    await msg.delete()
+                except Exception:
+                    pass
+                break
+
     file_obj = discord.File(str(path), filename=banner_file)
     msg = await channel.send(content="", file=file_obj)
     await msg.pin()
