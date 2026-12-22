@@ -33,6 +33,12 @@ if DATABASE_URL:
         DATABASE_URL,
         echo=False,
         future=True,
+        # Neon/pgBouncer chiudono le connessioni idle: pre_ping verifica e
+        # ricollega quelle morte; pool_recycle ricicla ogni 5 min (prima del
+        # timeout idle del server), così long-running client (bot) non
+        # incontrano mai una connessione "connection is closed".
+        pool_pre_ping=True,
+        pool_recycle=300,
     )
 else:
     # Fallback to local SQLite
@@ -82,6 +88,7 @@ class Episode(SQLModel, table=True):
     episode: Optional[int] = None
     added_at: Optional[str] = None  # SQLite timestamp default handled by DB
     video_url: Optional[str] = None  # Cached extplay/streaming URL for playback
+    video_url_at: Optional[str] = None  # ISO UTC timestamp della cache (per il TTL)
 
 class WatchProgress(SQLModel, table=True):
     session_id: str = Field(primary_key=True)
@@ -128,6 +135,13 @@ class PasswordReset(SQLModel, table=True):
     user_id: str = Field(foreign_key="user.id", index=True)
     expires_at: str
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+
+class DiscordLink(SQLModel, table=True):
+    token: str = Field(primary_key=True)
+    user_id: str = Field(foreign_key="user.id", index=True)
+    email: str = Field(index=True)
+    expires_at: str
+    created_at: str = Field(default_factory=lambda: dt.datetime.now(timezone.utc).isoformat())
 
 # ---------- Manga Models ----------
 class Manga(SQLModel, table=True):
@@ -205,7 +219,14 @@ class AnimeDatabase:
         self._init_lock = asyncio.Lock()
 
     async def _ensure_init(self) -> None:
-        """Lazy init: create tables on first async call, plus run migrations."""
+        """Lazy init: create tables on first async call, plus run migrations.
+
+        Le migrazioni DDL corrono in una transazione PROPRIA: su Postgres
+        una DDL fallita (es. colonna già presente) porta la transazione in
+        stato aborted, e un COMMIT finale diventerebbe ROLLBACK — facendo
+        perdere le tabelle appena create da create_all (es. discordlink).
+        Su SQLite il comportamento è tollerante, quindi il bug non si vede.
+        """
         if self._initialized:
             return
         async with self._init_lock:
@@ -213,29 +234,40 @@ class AnimeDatabase:
                 return
             async with engine.begin() as conn:
                 await conn.run_sync(SQLModel.metadata.create_all)
-                # Migration: add video_url column to episode table if missing
-                await self._migrate_add_video_url(conn)
+            await self._migrate_add_video_url()
+            await self._migrate_add_video_url_at()
             self._initialized = True
             logger.info("Database tables created / verified.")
 
-    async def _migrate_add_video_url(self, conn) -> None:
-        """Add video_url column to episode table if it doesn't exist."""
-        from sqlalchemy import text
-        try:
-            # Check if column exists using a lightweight query
-            result = await conn.execute(text(
-                "SELECT 1 FROM episode LIMIT 0"
-            ))
-            # If we get here, table exists. Try to add column if missing.
-            # Use try/except since ALTER TABLE ... ADD COLUMN IF NOT EXISTS
-            # works on both Postgres and SQLite
-            await conn.execute(text(
-                "ALTER TABLE episode ADD COLUMN video_url VARCHAR"
-            ))
+    async def _migrate_add_video_url(self) -> None:
+        """Add video_url column to legacy `episode` table if missing.
+
+        Prima di tentare l'ALTER controlla se la colonna c'è già (create_all
+        la mette nelle tabelle nuove; le tabelle Postgres legacy la
+        ricevevano dalla vecchia migrazione): niente statement DDL fallita,
+        niente transaction abort.
+        """
+        from sqlalchemy import text, inspect
+        async with engine.begin() as conn:
+            cols = await conn.run_sync(lambda c: inspect(c).get_columns("episode"))
+            if any(c["name"] == "video_url" for c in cols):
+                return
+            await conn.execute(text("ALTER TABLE episode ADD COLUMN video_url VARCHAR"))
             logger.info("Added video_url column to episode table")
-        except Exception as e:
-            # Column already exists or other error — ignore
-            logger.debug(f"video_url column check skipped: {e}")
+
+    async def _migrate_add_video_url_at(self) -> None:
+        """Add video_url_at column (ISO UTC cache timestamp) to `episode` if missing."""
+        from sqlalchemy import text, inspect
+        async with engine.begin() as conn:
+            cols = await conn.run_sync(lambda c: inspect(c).get_columns("episode"))
+            if any(c["name"] == "video_url_at" for c in cols):
+                return
+            await conn.execute(text("ALTER TABLE episode ADD COLUMN video_url_at VARCHAR"))
+            logger.info("Added video_url_at column to episode table")
+
+    async def ensure_schema(self) -> None:
+        """Pubblica: forza la creazione/verifica delle tabelle (lazy init)."""
+        await self._ensure_init()
 
     # ----- Basic operations -----
     async def count(self) -> int:
@@ -266,18 +298,20 @@ class AnimeDatabase:
                 "episode": ep.episode,
                 "added_at": ep.added_at,
                 "video_url": ep.video_url,
+                "video_url_at": ep.video_url_at,
             }
             # Drop nulls for cleanliness
             return {k: v for k, v in row.items() if v is not None}
 
     async def update_episode_video_url(self, episode_id: str, video_url: str) -> None:
-        """Save a resolved video URL back to the Episode table."""
+        """Save a resolved video URL back to the Episode table (con timestamp per il TTL)."""
+        from datetime import datetime, timezone
         await self._ensure_init()
         async with AsyncSession(engine) as session:
             stmt = (
                 update(Episode)
                 .where(Episode.id == episode_id)
-                .values(video_url=video_url)
+                .values(video_url=video_url, video_url_at=datetime.now(timezone.utc).isoformat())
             )
             await session.exec(stmt)
             await session.commit()

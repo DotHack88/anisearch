@@ -50,3 +50,17 @@ async def test_update_episode_video_url_persists_url(db):
     ep = await db.get_episode("p5uzx")
     assert ep is not None
     assert ep.get("video_url") == "https://example.com/naruto_ep1.mp4"
+
+
+async def test_update_episode_video_url_stamps_video_url_at(db):
+    """P1: la cache video ha un timestamp per il TTL (altrimenti un URL
+    morto resterebbe servito all'infinito)."""
+    await _seed_episode(db, episode_id="p5uzx")
+
+    await db.update_episode_video_url("p5uzx", "https://example.com/naruto_ep1.mp4")
+
+    ep = await db.get_episode("p5uzx")
+    assert ep.get("video_url_at") is not None
+    # deve essere una ISO datetime parseabile
+    from datetime import datetime
+    datetime.fromisoformat(ep["video_url_at"])

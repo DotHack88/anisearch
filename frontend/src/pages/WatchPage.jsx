@@ -4,6 +4,7 @@ import api, { getEpisodeVideo, getAnimeDetail, saveWatchProgress, deleteWatchPro
 import { useDownloads } from '../hooks/useDownloads.js'
 import { useChromecast } from '../hooks/useChromecast.js'
 import { useDLNA } from '../hooks/useDLNA.js'
+import { describeVideoError } from '../utils/videoError.js'
 import AnimeCard from '../components/AnimeCard.jsx'
 import VideoPlayer from '../components/VideoPlayer.jsx'
 import WatchPartyPanel from '../components/WatchPartyPanel.jsx'
@@ -212,11 +213,6 @@ export default function WatchPage() {
   useEffect(() => {
     let active = true
     let localUrl = ''
-    const timeoutHandle = setTimeout(() => {
-      if (active && loading) {
-        setError("Il server impiega troppo tempo a rispondere. Verifica la connessione.")
-      }
-    }, 8000)  // Timeout dopo 8 secondi
 
     async function loadVideo() {
       setLoading(true)
@@ -242,7 +238,10 @@ export default function WatchPage() {
           return
         }
 
-        // 2. Fetch the streaming URL if not offline
+        // 2. Fetch the streaming URL if not offline.
+        //    Timeout lungo (90s) dentro getEpisodeVideo: il primo episodio dopo
+        //    l'inattività può pagare il cold-start del backend. Non serve più il
+        //    timer degli 8s (mostrava l'errore prima che la risposta arrivasse).
         const data = await getEpisodeVideo(episodeId)
         if (active) {
           if (data.video_url) {
@@ -255,11 +254,9 @@ export default function WatchPage() {
         }
       } catch (err) {
         if (active) {
-          setError("Errore durante il recupero del flusso video. Verifica la connessione o riprova tra poco.")
+          setError(describeVideoError(err))
           setLoading(false)
         }
-      } finally {
-        clearTimeout(timeoutHandle)
       }
     }
 
@@ -267,7 +264,6 @@ export default function WatchPage() {
 
     return () => {
       active = false
-      clearTimeout(timeoutHandle)
       if (localUrl) {
         URL.revokeObjectURL(localUrl)
       }
