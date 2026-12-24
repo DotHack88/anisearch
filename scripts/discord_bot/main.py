@@ -12,7 +12,9 @@ Per partire serve:
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
+from typing import Optional
 
 # I log usano emoji: se stdout è redirect (service, log file) la console
 # Windows usa cp1252 e crasha. Forza UTF-8 con fallback.
@@ -728,5 +730,43 @@ async def annuncia_uscite(interaction: discord.Interaction):
 
 if __name__ == "__main__":
     if not config.BOT_TOKEN:
-        raise SystemExit("BOT_TOKEN non impostato. Esegui: BOT_TOKEN=... GUILD_ID=... python main.py")
-    bot.run(config.BOT_TOKEN)
+        raise SystemExit(
+            "BOT_TOKEN non impostato. Esegui: "
+            "BOT_TOKEN=... GUILD_ID=... python main.py"
+        )
+
+    async def _run():
+        health = None
+        if config.HOST_MODE:
+            # Render free tier: senza traffico l'istanza addormenta. /health
+            # su :8080 (p ding del workflow render_keepalive.yml) la tiene
+            # sveglia. In locale la porta può essere già occupata: in quel
+            # caso uvicorn logga l'errore di bind e il bot continua senza
+            # l'endpoint (contratto HOST_MODE).
+            from fastapi import FastAPI
+
+            from uvicorn.config import Config
+            from uvicorn.server import Server
+
+            health_app = FastAPI()
+
+            @health_app.get("/health")
+            async def _health() -> dict:
+                return {"bot_connected": not bot.is_closed, "ts": time.time()}
+
+            health = Server(Config(health_app, host="0.0.0.0", port=8080, log_level="warning"))
+            asyncio.get_running_loop().create_task(health.serve())
+            print("keepalive: /health in ascolto su :8080")
+
+        # async with bot: setup_hook alla login (sync comandi, schema DB,
+        # room) e close() all'uscita — stesso lifecycle di bot.run(), ma
+        # dentro il loop già aperto così convive col task uvicorn.
+        async with bot:
+            await bot.start(config.BOT_TOKEN)
+
+        # bot.start() ritorna solo alla chiusura del websocket: spegnere il
+        # server /health prima di uscire (Render lo vede down).
+        if health is not None:
+            health.should_exit = True
+
+    asyncio.run(_run())

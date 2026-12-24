@@ -20,6 +20,11 @@ for _env in (
 BOT_TOKEN = os.getenv("BOT_TOKEN", "")
 GUILD_ID = os.getenv("GUILD_ID", "")
 
+# Hosting Render: quando HOST_MODE=1/true/yes il bot avvia anche un
+# server /health su :8080 (keepalive del piano free Render). Locale:
+# assente/false ⇒ bot puro, senza alcun bind di porta.
+HOST_MODE = os.getenv("HOST_MODE", "").strip().lower() in ("1", "true", "yes")
+
 # Il bot riutilizza il DB del backend
 DATABASE_URL = os.getenv("DATABASE_URL", "")
 
