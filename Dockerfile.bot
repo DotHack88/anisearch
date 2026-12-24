@@ -1,0 +1,41 @@
+# ============================================================
+# AniSearch Discord Bot — servizio Render (anisearch-bot)
+# ============================================================
+# Solo il bot: niente frontend/nginx. Stesso entrypoint che si usa
+# in locale (python scripts/discord_bot/main.py), ma con HOST_MODE=1
+# che aggiunge /health su :8080 per il keepalive del piano free.
+# I secrets (BOT_TOKEN, GUILD_ID, DATABASE_URL, ...) vivono nel tab
+# Environment di Render, mai qui.
+
+FROM python:3.13-slim
+
+# curl per il HEALTHCHECK
+RUN apt-get update && \
+    apt-get install -y --no-install-recommends curl && \
+    rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+
+# Dipendenze (layer cachato: si reincrementa solo quando i pin cambiano)
+COPY backend/requirements.txt ./requirements_backend.txt
+COPY scripts/discord_bot/requirements.txt ./requirements_bot.txt
+RUN pip install --no-cache-dir -r requirements_backend.txt -r requirements_bot.txt
+
+# Codice: il bot importa backend/ e i suoi moduli via sys.path (root repo)
+COPY backend/ ./backend/
+COPY scripts/ ./scripts/
+
+# Hosting Render: /health attivo. Locale (HOST_MODE assente) ⇒ bot puro.
+ENV HOST_MODE=1
+ENV PYTHONUNBUFFERED=1
+
+EXPOSE 8080
+
+HEALTHCHECK \
+  --interval=30s \
+  --timeout=5s \
+  --start-period=90s \
+  --retries=3 \
+  CMD curl -sf http://localhost:8080/health || exit 1
+
+CMD ["python", "scripts/discord_bot/main.py"]
