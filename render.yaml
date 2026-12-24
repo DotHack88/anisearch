@@ -2,9 +2,10 @@
 # Blueprint Render — AniSearch
 # ============================================================
 # Definisce SOLO il servizio del bot Discord (Dockerfile.bot).
-# Il backend `anisearch-8jph` (frontend+uvicorn) è gestito a
-# parte: NON dichiararlo qui, altrimenti l'import del blueprint
-# creerebbe un secondo backend.
+# Il backend `anisearch-8jph` (frontend+uvicorn) resta gestito a
+# parte: i servizi NON dichiarati qui sono ignorati dall'import
+# del blueprint (restano orfani, invariati) — ma NON dichiarare
+# qui il backend, per non sovrascriverne la config.
 #
 # Uso: Render Dashboard → New → Blueprint → stesso repo → import.
 # Poi, nel tab Environment del servizio anisearch-bot, aggiungere i
