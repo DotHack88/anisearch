@@ -23,3 +23,17 @@ jobs:
             sleep 10
           done
           [ "$code" = "200" ] || (echo "::error::Render keep-alive failed" && exit 1)
+
+      # Keepalive del bot Discord (servizio anisearch-bot, porta 8080 /health).
+      # NOME-BOT: sostituisci con il nome reale del servizio Render quando creato.
+      - name: Ping the bot service
+        run: |
+          for i in 1 2 3; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 90 \
+              "https://anisearch-bot.onrender.com/health")
+            echo "bot attempt $i => HTTP $code"
+            [ "$code" = "200" ] && break
+            sleep 10
+          done
+          # Il bot può non essere online ancora: non fallire l'intero workflow.
+          echo "bot keep-alive => HTTP $code (warning, non bloccante)"
