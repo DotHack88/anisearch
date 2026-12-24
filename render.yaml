@@ -1,0 +1,34 @@
+# ============================================================
+# Blueprint Render — AniSearch
+# ============================================================
+# Definisce SOLO il servizio del bot Discord (Dockerfile.bot).
+# Il backend `anisearch-8jph` (frontend+uvicorn) è gestito a
+# parte: NON dichiararlo qui, altrimenti l'import del blueprint
+# creerebbe un secondo backend.
+#
+# Uso: Render Dashboard → New → Blueprint → stesso repo → import.
+# Poi, nel tab Environment del servizio anisearch-bot, aggiungere i
+# segreti (copia i valori dal servizio backend): BOT_TOKEN,
+# GUILD_ID, DATABASE_URL, ALERT_WEBHOOK, ADMIN_TOKEN, JWT_SECRET.
+# (I segreti non vanno mai committati in questo file.)
+#
+# NOME SERVIZIO: tenerlo `anisearch-bot` così l'URL del keepalive
+# (render_keepalive.yml) = https://anisearch-bot.onrender.com/health.
+# Se Render cambia il nome (già in uso → suffisso casuale),
+# aggiornare il workflow.
+
+services:
+  - type: web
+    name: anisearch-bot
+    plan: free
+    dockerfilePath: Dockerfile.bot
+    publicPort: 8080
+    healthCheckPath: /health
+    autoDeploy: true
+    branches:
+      - main
+    envVars:
+      - key: HOST_MODE
+        value: "1"
+      - key: FRONTEND_URL
+        value: https://anisearch-eta.vercel.app
