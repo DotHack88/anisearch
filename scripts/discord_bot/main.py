@@ -490,10 +490,19 @@ async def guarda(interaction: discord.Interaction, anime: str, episodio: int = 1
 @bot.tree.command(name="nuovo", description="Anime con nuovi episodi (da ultimo check del monitor)")
 @app_commands.guild_only()
 async def nuovo(interaction: discord.Interaction):
-    prev, cur, titles = _state()
-    new_eps = diff_new_episodes(prev, cur)
-    embed = logic.new_episodes_embed(new_eps, titles)
-    await interaction.response.send_message(embed=discord.Embed.from_dict({k: v for k, v in embed.items() if v is not None}))
+    # defer() subito: l'ACK a Discord parte prima del lavoro, così non si
+    # vede "L'applicazione non ha risposto" se il read dello state (disco
+    # Render effimero, lento al cold start) o l'event loop sono lenti.
+    await interaction.response.defer()
+    try:
+        prev, cur, titles = await asyncio.to_thread(_state)
+        new_eps = diff_new_episodes(prev, cur)
+        embed = logic.new_episodes_embed(new_eps, titles)
+        await interaction.followup.send(
+            embed=discord.Embed.from_dict({k: v for k, v in embed.items() if v is not None})
+        )
+    except Exception as exc:
+        await interaction.followup.send(f"❌ Errore su /nuovo: {str(exc)[:200]}", ephemeral=True)
 
 
 # ---- Watchlist (account-based, opt-in via /collega) ----
