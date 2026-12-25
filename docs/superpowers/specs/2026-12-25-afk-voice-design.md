@@ -52,10 +52,13 @@ vive.
 
 ### Wiring in `scripts/discord_bot/main.py`
 
-- **`_ensure_afk()`** in `setup_hook`: crea la stanza vocale AFK se assente
-  (REST `fetch_channels()` per non duplicare al boot, stesso pattern di
-  `_ensure_lobby`), con overwrite `@everyone: speak=False, connect=True`.
-  Memora `self._afk_id`.
+- **`_ensure_afk()`** in `setup_hook`: cerca la stanza vocale AFK (nome
+  normalizzato, pattern `_ensure_lobby` via REST `fetch_channels()`); se
+  esiste (nel server attuale: ID `1585765596660760747`, categoria
+  `1585765694752952361`) la usa, altrimenti la crea (position in fondo).
+  Enforce le permission (speak negato `@everyone`, connect permesso) sia
+  nella stanza trovata che in quella creata, idempotente. Memora
+  `self._afk_id`.
 - **Task `afk_sweep()`** avviato su `on_ready` (una sola istanza): ogni
   30 s, per ogni membro non-bot della guild con `.voice` in una stanza
   diversa dall'AFK, se `needs_move()` → `member.move_to(afk_channel)`.
