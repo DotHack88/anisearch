@@ -184,20 +184,21 @@ class AniSearchBot(discord.Client):
         dell'utente, eccetto il move effettuato dallo stesso sweep."""
         guild = after.guild
         # AFK: reset del timer su ogni cambio di voce di un membro non-bot.
-        # NON reset quando il bot ha appena spostato l'utente IN AFK (before è
-        # una stanza vera, after è AFK): quel move è l'effetto dello sweep,
-        # non una scelta dell'utente. Usciti dall'AFK → reset (riparte).
-        if not member.bot and guild is not None and self._afk_id is not None:
-            moved_into_afk = (
-                after.channel is not None
-                and after.channel.id == self._afk_id
-                and before.channel is not None
-                and before.channel.id != self._afk_id
-            )
-            if not moved_into_afk:
-                uid = str(member.id)
-                self._afk_last_active[uid] = afk.reset_active(
-                    self._afk_last_active.get(uid), time.time())
+        # NON reset quando il bot ha appena spostato l'utente IN AFK (prima è
+        # una stanza vera, ora è AFK): quel move è l'effetto dello sweep, non
+        # una scelta dell'utente (funzione pura: afk.should_reset_voice_event).
+        # Guild-scoping: track solo la guild del server configurato (niente
+        # noise se il bot viene invitato altrove).
+        if (
+            not member.bot
+            and guild is not None
+            and guild.id == int(config.GUILD_ID)
+            and self._afk_id is not None
+            and afk.should_reset_voice_event(before, after, self._afk_id)
+        ):
+            uid = str(member.id)
+            self._afk_last_active[uid] = afk.reset_active(
+                self._afk_last_active.get(uid), time.time())
         # Lobby: entra -> genera stanza privata; si svuota -> la cancella.
         if not self._lobby_id or member.bot:
             return

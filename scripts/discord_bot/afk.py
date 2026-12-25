@@ -89,6 +89,27 @@ def find_afk_channel(channels, afk_id):
     return None
 
 
+def should_reset_voice_event(before, after, afk_id) -> bool:
+    """True se un evento di voce deve RESETTARE il timer AFK dell'utente.
+
+    Il move effettuato dal bot stesso (prima in una stanza vera, ora nella
+    stanza AFK) NON è attività dell'utente → False. Ogni altro cambio
+    (uscita da AFK, giunta da fuori, toggle nella stessa stanza, uscita
+    da tutte) → True. Se `afk_id` è sconosciuto (falsy) il guard è
+    inattivo: sempre True (il sweep è comunque disarmato).
+
+    `before`/`after`: voice state discord.py (member + .channel).
+    """
+    if not afk_id:
+        return True
+    a, b = after.channel, before.channel
+    moved_into_afk = (
+        a is not None and a.id == afk_id
+        and b is not None and b.id != afk_id
+    )
+    return not moved_into_afk
+
+
 def record_activity(last_active: dict, members, now: float) -> None:
     """Registra l'ora di ingresso per i membri in voce NON ancora tracciati
     (solo chi non ha ancora una entry): a bot ripartito il primo sweep

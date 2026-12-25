@@ -47,6 +47,26 @@ def test_record_activity_keeps_existing_recent_entries():
     assert last == {"u1": 50.0}  # mai un rewind del timer
 
 
+def _st(ch_id):
+    """Uno voice_state fittizio (.channel) come in on_voice_state_update."""
+    ch = SimpleNamespace(id=ch_id, name=f"vc{ch_id}") if ch_id is not None else None
+    return SimpleNamespace(channel=ch)
+
+
+def test_should_reset_voice_event_cases():
+    """Regola di reset: il move del bot IN AFK non è attività dell'utente;
+    ogni altro cambio di voce (uscita da AFK, giunta da fuori, toggle mute
+    nella stessa stanza) lo è."""
+    afk_id = 7
+    assert afk.should_reset_voice_event(_st(1), _st(7), afk_id) is False  # bot move IN AFK
+    assert afk.should_reset_voice_event(_st(7), _st(1), afk_id) is True   # uscita da AFK
+    assert afk.should_reset_voice_event(_st(None), _st(1), afk_id) is True  # giunta da fuori
+    assert afk.should_reset_voice_event(_st(1), _st(1), afk_id) is True     # stessa stanza (mute)
+    assert afk.should_reset_voice_event(_st(None), _st(None), afk_id) is True  # uscita da tutte
+    # afk_id sconosciuto (falsy): guard inattiva → sempre reset
+    assert afk.should_reset_voice_event(_st(1), _st(7), 0) is True
+
+
 def test_translate_afk_overwrites_targets_everyone_role():
     guild = SimpleNamespace(default_role=MagicMock(id=1))  # la key va in un dict: deve essere hashable
     out = afk.translate_afk_overwrites(guild, afk.afk_overwrites())
