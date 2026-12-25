@@ -11,12 +11,24 @@ vive.
 
 ## Goals
 
-- Inattività = **nessun evento di voce** (giunture, cambi stanza, "stava
-  parlando") per **X minuti** → l'utente viene spostato nella stanza AFK.
+- Inattività = **nessun evento di voce join/lascia/cambio stanza/silenzia**
+  per **X minuti** → l'utente viene spostato nella stanza AFK.
 - Nella stanza AFK il microfono è bloccato **a livello di canale**
   (permesso Speak negato a `@everyone`), non come mute utente: chi ci entra
   non può parlare, e non c'è modo di "sbloccarsi" standoci dentro.
 - Setup idempotente: se la stanza AFK non esiste, il bot la crea al boot.
+
+## Limite documentato (decisione del 2026-12-25)
+
+**Il "parla continuamente" non è tracciato.** La gateway di Discord riporta
+solo eventi di voce join/leave/move/mute (evento `speaking=True` richiede una
+connessione voce UDP per regione + dipendenza `davey` — incompatibile col
+free tier Render che deve restare addormentabile). Conseguenza accettata:
+un gruppo nella **stessa** stanza che continua a parlare da più di
+`AFK_TIMEOUT` senza muoversi viene spostato in AFK a microfono spento.
+Verifica live post-deploy da includere: "restare 10 min a parlare in una
+stanza fissa → NON dovrei essere spostato (limitation nota, comportamento
+atteso = spostamento)".
 
 ## Non-goals / anti-goals
 

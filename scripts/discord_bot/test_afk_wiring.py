@@ -67,6 +67,17 @@ def test_should_reset_voice_event_cases():
     assert afk.should_reset_voice_event(_st(1), _st(7), 0) is True
 
 
+def test_reensure_due_rate_limit():
+    """Ri-ensure (stanza AFK cancellata) al massimo ogni `every` cicli:
+    feature auto-ripristina senza aspettare un deploy, ma non martella REST."""
+    assert afk.reensure_due(0, 20) is False   # ancora da disarmare
+    assert afk.reensure_due(1, 20) is False
+    assert afk.reensure_due(19, 20) is False
+    assert afk.reensure_due(20, 20) is True    # ogni 20 cicli
+    assert afk.reensure_due(40, 20) is True
+    assert afk.reensure_due(21, 20) is False
+
+
 def test_translate_afk_overwrites_targets_everyone_role():
     guild = SimpleNamespace(default_role=MagicMock(id=1))  # la key va in un dict: deve essere hashable
     out = afk.translate_afk_overwrites(guild, afk.afk_overwrites())

@@ -79,6 +79,7 @@ class AniSearchBot(discord.Client):
         self._afk_id = None          # id della stanza AFK (ensure_afk_channel)
         self._afk_last_active = {}   # user_id (str) -> ts ultimo evento di voce
         self._afk_sweep_task = None  # task afk_sweep (avviato in on_ready)
+        self._afk_disarmed_cycles = 0  # cicli da disarmato (re-ensure rate-limited)
 
     async def setup_hook(self):
         # Tabelli DB (create_all) incluse quelle usate solo dal pairing
@@ -242,15 +243,27 @@ class AniSearchBot(discord.Client):
         while True:
             await asyncio.sleep(afk.SWEEP_INTERVAL)
             try:
-                if self._afk_id is None:
-                    continue  # stanza AFK non pronta (ensure fallito/cancellata)
                 guild = self.get_guild(int(config.GUILD_ID))
                 if guild is None:
                     continue
+                if self._afk_id is None:
+                    # Disarmato (ensure fallito a boot o stanza cancellata):
+                    # ri-ensure rate-limited (ogni ~10 min) → auto-ripristino
+                    # senza attendere un deploy.
+                    self._afk_disarmed_cycles += 1
+                    if afk.reensure_due(self._afk_disarmed_cycles):
+                        try:
+                            chan = await afk.ensure_afk_channel(guild)
+                            self._afk_id = chan.id
+                            self._afk_disarmed_cycles = 0
+                            print(f"🌙 AFK ri-pronta in sweep: {chan.name} ({chan.id})")
+                        except Exception as exc:
+                            print(f"afk re-ensure err: {exc}")
+                    continue
                 afk_chan = guild.get_channel(self._afk_id)
                 if afk_chan is None:
-                    # Cancellata dall'admin: disarmo; ri-ensure al prossimo
-                    # restart (setup_hook).
+                    # Cancellata dall'admin: disarmo; il ri-ensure rate-limited
+                    # nei cicli successivi la ripristina (~10 min).
                     self._afk_id = None
                     continue
                 members = [(str(m.id), m.bot, vc)

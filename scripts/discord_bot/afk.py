@@ -89,6 +89,17 @@ def find_afk_channel(channels, afk_id):
     return None
 
 
+# Ri-ensure rate-limited: al massimo ogni 20 cicli (= 20 × 30s = 10 min),
+# non a ogni sweep (niente martellare REST se la stanza resta assente).
+REENSURE_EVERY = 20
+
+
+def reensure_due(disarmed_cycles: int, every: int = REENSURE_EVERY) -> bool:
+    """Ogni `every` cicli di disarm, tenta il ri-ensure della stanza AFK
+    (cancellata dall'admin → auto-ripristino senza attendere un deploy)."""
+    return disarmed_cycles > 0 and disarmed_cycles % every == 0
+
+
 def should_reset_voice_event(before, after, afk_id) -> bool:
     """True se un evento di voce deve RESETTARE il timer AFK dell'utente.
 
