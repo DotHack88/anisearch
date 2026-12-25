@@ -35,6 +35,8 @@ from backend.database import AnimeDatabase
 from backend.scraper import AnimeWorldScraper
 from scripts.monitor_episodes import diff_new_episodes
 
+import afk
+
 from rito import GuildRito, _state as rito_state, write_state as rito_write_state
 from setup_rooms import setup_rooms
 from tickets import ticket_embed, ticket_close_embed, thread_name, save_state as ticket_save, close_state as ticket_close, load_state as ticket_state
@@ -74,6 +76,7 @@ class AniSearchBot(discord.Client):
         # svuoto; la lobby no). Inizialmente vuota; popolate in setup_hook.
         self._private_rooms = {}      # room_id (int) -> owner_user_id (str)
         self._lobby_id = None        # id della lobby '➕ | Nuova Stanza'
+        self._afk_id = None          # id della stanza AFK (ensure_afk_channel)
 
     async def setup_hook(self):
         # Tabelli DB (create_all) incluse quelle usate solo dal pairing
@@ -101,6 +104,16 @@ class AniSearchBot(discord.Client):
             await regole.publish_rules(real_guild)
         except Exception as exc:
             print(f"⚠️ Regole non pubblicate (stanza mancante?): {exc}")
+        # Stanza AFK per inattivi vocali: usala se esiste (match per nome
+        # normalizzato), creala in fondo se no; aplica le permission (speak
+        # negato a @everyone) in ogni caso. Idempotente. Se fallisce,
+        # _afk_id resta None → lo sweep (task 3) si disarma.
+        try:
+            self._afk_id = (await afk.ensure_afk_channel(real_guild)).id
+            print(f"🌙 Stanza AFK pronta (id {self._afk_id})")
+        except Exception as exc:
+            self._afk_id = None
+            print(f"⚠️ AFK non pronto (sweep disarmato): {exc}")
         # Benvenuto pinnato in #📬 Benvenuto: PRIMA l'immagine, POI il
         # messaggio (ordine dei pin = ordine di lettura). Idempotente.
         try:

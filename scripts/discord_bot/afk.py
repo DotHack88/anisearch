@@ -18,10 +18,35 @@ SWEEP_INTERVAL = 30  # ogni 30s lo sweep scandisce le stanze vocali
 def afk_overwrites() -> dict:
     """Overwrite per la stanza AFK: `@everyone` -> speak negato, connect ok.
 
-    Key fissa `@everyone`: il wiring (task 3, `translate_afk_overwrites`)
-    la traduce in `guild.default_role` prima di `channel.edit(overwrites=...)`.
+    Key fissa `@everyone`: `translate_afk_overwrites` la traduce in
+    `guild.default_role` prima di `channel.edit(overwrites=...)`.
     """
     return {"@everyone": discord.PermissionOverwrite(speak=False, connect=True)}
+
+
+def translate_afk_overwrites(guild, raw: dict) -> dict:
+    """Traduce le overwrites pure (`afk_overwrites()`) in forma Discord:
+    la key `@everyone` diventa `guild.default_role`. Puro: testabile con
+    guild stub (nessun client)."""
+    return {guild.default_role: perm for perm in raw.values()}
+
+
+async def ensure_afk_channel(guild):
+    """La stanza AFK, usandola se esiste (per nome normalizzato) o
+    creandola in fondo. Applica le permission AFK (speak negato) in ogni
+    caso: idempotente. REST `fetch_channels()` — la cache di una guild
+    'parziale' (fetch_guild) vede zero canali e creerebbe un doppio."""
+    ows = translate_afk_overwrites(guild, afk_overwrites())
+    channels = await guild.fetch_channels()
+    voice = [c for c in channels if c.type == discord.ChannelType.voice]
+    found = find_afk_channel(voice, 0)  # afk_id sconosciuto -> per nome
+    if found is not None:
+        await found.edit(overwrites=ows, reason="AFK: speak negato a @everyone")
+        return found
+    return await guild.create_voice_channel(
+        AFK_CHANNEL_NAME, position=len(channels), overwrites=ows,
+        reason="Stanza AFK per inattivi vocali (in fondo)",
+    )
 
 
 def is_afk_channel(channel, afk_id) -> bool:
