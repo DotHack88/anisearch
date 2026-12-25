@@ -1,0 +1,82 @@
+"""Stanza AFK per inattivi vocali — logica pura (testabile senza client).
+
+Chi non riceve eventi di voce (giunte, cambi stanza, 'stava parlando') per
+AFK_TIMEOUT secondi nella stanza AFK (speak negato a livello di canale,
+`afk_overwrites`). Il wiring live (ensure al boot + task afk_sweep + reset
+su on_voice_state_update) vive in `main.py`, stesso schema di `voicer.py`.
+"""
+import discord
+
+import sections
+
+# --- Costanti (piano/spec) ---
+AFK_CHANNEL_NAME = "🌙 AFK"
+AFK_TIMEOUT = 600    # 10 min di inattività vocale
+SWEEP_INTERVAL = 30  # ogni 30s lo sweep scandisce le stanze vocali
+
+
+def afk_overwrites() -> dict:
+    """Overwrite per la stanza AFK: `@everyone` -> speak negato, connect ok.
+
+    Key fissa `@everyone`: il wiring (task 3, `translate_afk_overwrites`)
+    la traduce in `guild.default_role` prima di `channel.edit(overwrites=...)`.
+    """
+    return {"@everyone": discord.PermissionOverwrite(speak=False, connect=True)}
+
+
+def is_afk_channel(channel, afk_id) -> bool:
+    """True se `channel` è la stanza AFK (per id, o per nome se afk_id sconosciuto)."""
+    if channel is None:
+        return False
+    if afk_id:
+        return channel.id == afk_id
+    return sections.norm_name(channel.name) == sections.norm_name(AFK_CHANNEL_NAME)
+
+
+def needs_move(last_active, now: float, timeout: int) -> bool:
+    """True se l'utente è inattivo da più di `timeout` s.
+
+    `last_active` None (primo giro a bot ripartito): registrare, non spostare.
+    """
+    if last_active is None:
+        return False
+    return (now - last_active) >= timeout
+
+
+def reset_active(last_active, now: float) -> float:
+    """Nuovo `last_active` dopo un evento di voce: monotono (max), niente rewind.
+
+    Eventi in ritardo non riportano indietro il timer; `None` -> `now`.
+    """
+    if last_active is None:
+        return now
+    return max(last_active, now)
+
+
+def find_afk_channel(channels, afk_id):
+    """La stanza AFK tra `channels`: prima per id, poi per nome normalizzato.
+
+    `channels`: iterable di voice channels (il wiring filtra per tipo).
+    """
+    for ch in channels:
+        if is_afk_channel(ch, afk_id):
+            return ch
+    return None
+
+
+def plan_sweep(members, afk_id, last_active: dict, now: float, timeout: int) -> list:
+    """Chi spostare in AFK al prossimo giro: lista di user_id (str), in ordine.
+
+    `members`: tuple `(user_id, member_bot, channel)` — salta bot, chi non è
+    in voce, chi è già in AFK; sposta solo chi ha `needs_move` True (con
+    `last_active` popolato: a bot ripartito il primo giro non sposta nessuno).
+    """
+    to_move = []
+    for user_id, is_bot, channel in members:
+        if is_bot or channel is None:
+            continue
+        if is_afk_channel(channel, afk_id):
+            continue
+        if needs_move(last_active.get(user_id), now, timeout):
+            to_move.append(user_id)
+    return to_move
