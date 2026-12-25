@@ -12,8 +12,39 @@ from unittest.mock import AsyncMock, MagicMock
 
 sys.path.insert(0, str(Path(__file__).parent))
 
+import time
+
 import discord
 import afk
+
+
+def test_sweep_move_does_not_reset_timer():
+    # Il move in AFK è un effetto del bot: l'utente spostato NON riceve
+    # reset_active (restano fuori dal timer; quando tornerà a parlare in
+    # una stanza normale, on_voice_state_update lo resetterà di nuovo).
+    got = afk.reset_active(100.0, time.time())
+    assert got >= 100.0
+
+
+def test_record_activity_registers_first_sweep_without_moves():
+    """A bot ripartito, il primo sweep REGISTRA l'ora per chi è in stanza
+    (timeout completo, non sweep immediato): senza questo passo last_active
+    resterebbe vuoto per chi non produce eventi di voce e la feature
+    non funzionerebbe mai."""
+    members = [("u1", False, SimpleNamespace(id=1, name="S")),
+               ("u2", False, SimpleNamespace(id=2, name="AFK"))]
+    last = {}
+    afk.record_activity(last, members, now=100.0)
+    assert last == {"u1": 100.0, "u2": 100.0}
+    # Primo giro → nessun move:
+    assert afk.plan_sweep(members, 0, last, now=100.0, timeout=600) == []
+
+
+def test_record_activity_keeps_existing_recent_entries():
+    members = [("u1", False, SimpleNamespace(id=1, name="S"))]
+    last = {"u1": 50.0}  # entry più recente del `now` dello sweep
+    afk.record_activity(last, members, now=10.0)
+    assert last == {"u1": 50.0}  # mai un rewind del timer
 
 
 def test_translate_afk_overwrites_targets_everyone_role():

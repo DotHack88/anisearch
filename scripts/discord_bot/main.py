@@ -77,6 +77,8 @@ class AniSearchBot(discord.Client):
         self._private_rooms = {}      # room_id (int) -> owner_user_id (str)
         self._lobby_id = None        # id della lobby '➕ | Nuova Stanza'
         self._afk_id = None          # id della stanza AFK (ensure_afk_channel)
+        self._afk_last_active = {}   # user_id (str) -> ts ultimo evento di voce
+        self._afk_sweep_task = None  # task afk_sweep (avviato in on_ready)
 
     async def setup_hook(self):
         # Tabelli DB (create_all) incluse quelle usate solo dal pairing
@@ -177,10 +179,28 @@ class AniSearchBot(discord.Client):
         print(f"➕ Lobby vocale creata: {lobby.name} ({lobby.id})")
 
     async def on_voice_state_update(self, member, before, after):
-        """Lobby '➕ | Nuova Stanza': entra -> stanza privata; si svuota -> cancella."""
+        """Lobby '➕ | Nuova Stanza': entra -> stanza privata; si svuota -> cancella.
+        + AFK: ogni evento di voce (NON-bot) reset il timer inattività
+        dell'utente, eccetto il move effettuato dallo stesso sweep."""
+        guild = after.guild
+        # AFK: reset del timer su ogni cambio di voce di un membro non-bot.
+        # NON reset quando il bot ha appena spostato l'utente IN AFK (before è
+        # una stanza vera, after è AFK): quel move è l'effetto dello sweep,
+        # non una scelta dell'utente. Usciti dall'AFK → reset (riparte).
+        if not member.bot and guild is not None and self._afk_id is not None:
+            moved_into_afk = (
+                after.channel is not None
+                and after.channel.id == self._afk_id
+                and before.channel is not None
+                and before.channel.id != self._afk_id
+            )
+            if not moved_into_afk:
+                uid = str(member.id)
+                self._afk_last_active[uid] = afk.reset_active(
+                    self._afk_last_active.get(uid), time.time())
+        # Lobby: entra -> genera stanza privata; si svuota -> la cancella.
         if not self._lobby_id or member.bot:
             return
-        guild = after.guild
         # SPAWN: è entrato nella lobby (prima non c'era).
         if voicer.should_spawn(before, after, self._lobby_id):
             try:
@@ -209,6 +229,58 @@ class AniSearchBot(discord.Client):
             except Exception:
                 pass
             self._private_rooms.pop(after.channel.id, None)
+
+    # ---- AFK: sweep degli inattivi vocali ----
+
+    async def afk_sweep(self):
+        """Ogni SWEEP_INTERVAL secondi: chi non ha prodotto eventi di voce
+        per AFK_TIMEOUT viene spostato nella stanza AFK. Il primo giro dopo
+        un restart REGISTRA gli orari (niente sweep immediato su chi è già
+        dentro); chi il bot ha lui stesso spostato in AFK non riceve reset
+        (il move è effetto, non scelta — see on_voice_state_update)."""
+        while True:
+            await asyncio.sleep(afk.SWEEP_INTERVAL)
+            try:
+                if self._afk_id is None:
+                    continue  # stanza AFK non pronta (ensure fallito/cancellata)
+                guild = self.get_guild(int(config.GUILD_ID))
+                if guild is None:
+                    continue
+                afk_chan = guild.get_channel(self._afk_id)
+                if afk_chan is None:
+                    # Cancellata dall'admin: disarmo; ri-ensure al prossimo
+                    # restart (setup_hook).
+                    self._afk_id = None
+                    continue
+                members = [(str(m.id), m.bot, vc)
+                           for vc in guild.voice_channels for m in vc.members]
+                afk.record_activity(self._afk_last_active, members, time.time())
+                to_move = afk.plan_sweep(
+                    members, self._afk_id, self._afk_last_active,
+                    time.time(), afk.AFK_TIMEOUT)
+                for uid in to_move:
+                    member = guild.get_member(int(uid))
+                    if member is None:
+                        continue  # cache parziale: salta questo giro
+                    await member.move_to(
+                        afk_chan, reason="AFK: inattivo vocale > 10 min")
+                    print(f"🌙 AFK: spostato {member} (inattivo > {afk.AFK_TIMEOUT // 60} min)")
+            except Exception as exc:
+                print(f"afk_sweep err: {exc}")
+
+    async def on_ready(self):
+        """Avvia lo sweep una sola volta, dopo la connessione."""
+        if self._afk_sweep_task is None or self._afk_sweep_task.done():
+            self._afk_sweep_task = asyncio.create_task(self.afk_sweep())
+            print(f"🌙 afk_sweep avviato (scan ogni {afk.SWEEP_INTERVAL}s, "
+                  f"timeout {afk.AFK_TIMEOUT // 60} min)")
+
+    async def close(self):
+        """Client.close + cancella lo sweep (discord.py chiama close() alla
+        chiusura di `async with bot`)."""
+        if self._afk_sweep_task is not None:
+            self._afk_sweep_task.cancel()
+        await super().close()
 
     # ---- Rito di Passaggio: eventi ----
 

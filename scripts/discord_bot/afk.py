@@ -89,6 +89,19 @@ def find_afk_channel(channels, afk_id):
     return None
 
 
+def record_activity(last_active: dict, members, now: float) -> None:
+    """Registra l'ora di ingresso per i membri in voce NON ancora tracciati
+    (solo chi non ha ancora una entry): a bot ripartito il primo sweep
+    REGISTRA, non sposta (timeout completo). Chi ha già una entry non viene
+    mai toccato — il reset del timer è solo su eventi di voce reali
+    (`reset_active` in `on_voice_state_update`), altrimenti lo sweep
+    stesso cancellerebbe i timer e la feature non funzionerebbe mai."""
+    for user_id, is_bot, channel in members:
+        if is_bot or channel is None:
+            continue
+        last_active.setdefault(user_id, now)
+
+
 def plan_sweep(members, afk_id, last_active: dict, now: float, timeout: int) -> list:
     """Chi spostare in AFK al prossimo giro: lista di user_id (str), in ordine.
 
